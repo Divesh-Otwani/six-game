@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Six</title>
+<style>/*__CSS__*/</style>
+</head>
+<body>
+
+<main id="home" class="home">
+  <svg class="logo" viewBox="-46 -18 92 36" aria-hidden="true">
+    <polygon class="logo-red" transform="translate(-29 0)" points="13.86,8 0,16 -13.86,8 -13.86,-8 0,-16 13.86,-8"/>
+    <polygon class="logo-black" points="13.86,8 0,16 -13.86,8 -13.86,-8 0,-16 13.86,-8"/>
+    <polygon class="logo-red" transform="translate(29 0)" points="13.86,8 0,16 -13.86,8 -13.86,-8 0,-16 13.86,-8"/>
+  </svg>
+  <h1>SIX</h1>
+  <p class="tagline">A game for two. Be the first to build a line, a triangle or a circle from six of your pieces.</p>
+  <div class="home-actions">
+    <button id="home-continue" class="btn" type="button" hidden>Continue game</button>
+    <button id="home-new" class="btn primary" type="button">New game</button>
+    <button id="home-computer" class="btn" type="button">Play against the computer</button>
+    <button id="home-load" class="btn" type="button">Load saved game</button>
+    <button id="home-analyze" class="btn" type="button">Analyze saved game</button>
+  </div>
+  <label class="option">
+    <span>Show where pieces can go</span>
+    <input id="show-spots" type="checkbox" role="switch" checked>
+  </label>
+  <details class="rules">
+    <summary>How to play</summary>
+    <ul>
+      <li>Each player has 21 pieces. Take turns placing one piece so that it touches a piece already on the board.</li>
+      <li>The second piece of the player who started may not touch their own first piece.</li>
+      <li>You win by forming one of three shapes from six of your pieces: a straight line, a triangle (rows of 1, 2 and 3) or a circle (a ring around one cell).</li>
+      <li>Once all 42 pieces are down, take turns picking up one of your pieces and putting it in a different spot.</li>
+      <li>If picking up a piece splits the board, only the largest group stays and the other pieces are removed from the game. If the largest groups are equal in size, the player who picked up the piece chooses which one stays.</li>
+      <li>A player left with fewer than six pieces loses. If that happens to both players at once, the game is a draw.</li>
+    </ul>
+  </details>
+</main>
+
+<div id="game" class="game" hidden>
+  <header class="topbar">
+    <button id="brand-home" class="brand" type="button" title="Back to the home page">SIX</button>
+    <nav class="toolbar">
+      <button id="btn-home" class="btn small" type="button">Home</button>
+      <button id="btn-undo" class="btn small play-only" type="button">Undo</button>
+      <button id="btn-save" class="btn small play-only" type="button">Save</button>
+      <button id="btn-load" class="btn small play-only" type="button">Load</button>
+      <button id="btn-new" class="btn small primary play-only" type="button">New game</button>
+    </nav>
+  </header>
+
+  <section class="info">
+    <div id="card-red" class="player red">
+      <div class="player-head">
+        <span class="swatch"></span><span id="red-name" class="player-name">Red</span>
+        <span id="red-badge" class="badge" hidden></span>
+      </div>
+      <div class="player-stats">
+        <span><b id="red-hand">21</b> to place</span>
+        <span><b id="red-board">0</b> on board</span>
+        <span id="red-removed-wrap" hidden><b id="red-removed">0</b> removed</span>
+      </div>
+    </div>
+
+    <div class="status-box">
+      <div id="phase" class="phase"></div>
+      <div id="status" class="status" role="status" aria-live="polite"></div>
+      <button id="btn-cancel" class="btn small" type="button" hidden>Put it back</button>
+    </div>
+
+    <div id="card-black" class="player black">
+      <div class="player-head">
+        <span class="swatch"></span><span id="black-name" class="player-name">Black</span>
+        <span id="black-badge" class="badge" hidden></span>
+      </div>
+      <div class="player-stats">
+        <span><b id="black-hand">21</b> to place</span>
+        <span><b id="black-board">0</b> on board</span>
+        <span id="black-removed-wrap" hidden><b id="black-removed">0</b> removed</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="eval analysis-only">
+    <div id="eval-score" class="eval-score"></div>
+    <div class="eval-bar"><div id="eval-fill" class="eval-fill"></div></div>
+    <div id="eval-note" class="eval-note"></div>
+  </section>
+
+  <div class="board-wrap">
+    <svg id="board" role="img" aria-label="Game board"><g id="layer"></g></svg>
+    <div class="zoom">
+      <button id="zoom-in" type="button" aria-label="Zoom in" title="Zoom in">+</button>
+      <button id="zoom-out" type="button" aria-label="Zoom out" title="Zoom out">&minus;</button>
+      <button id="zoom-fit" type="button" title="Show the whole board">Fit</button>
+    </div>
+  </div>
+
+  <footer class="stepper analysis-only">
+    <button id="step-first" type="button" aria-label="Go to the start of the game" title="Start of the game (Home)">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h2.5v12H4zM16 4 8 10l8 6z"/></svg>
+    </button>
+    <button id="step-back" type="button" aria-label="Previous move" title="Previous move (left arrow)">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M14 4 6 10l8 6z"/></svg>
+    </button>
+    <span id="step-counter" class="step-counter"></span>
+    <button id="step-forward" type="button" aria-label="Next move" title="Next move (right arrow)">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4l8 6-8 6z"/></svg>
+    </button>
+    <button id="step-last" type="button" aria-label="Go to the end of the game" title="End of the game (End)">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 4H16v12h-2.5zM4 4l8 6-8 6z"/></svg>
+    </button>
+  </footer>
+</div>
+
+<dialog id="new-dialog">
+  <form method="dialog">
+    <h2>New game</h2>
+    <p id="new-warning" class="warning" hidden>The current game has unsaved moves and will be discarded.</p>
+    <p>Who places the first piece?</p>
+    <div class="dialog-actions">
+      <button class="btn start-red" value="red">Red starts</button>
+      <button class="btn start-black" value="black">Black starts</button>
+      <button class="btn" value="">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="computer-dialog">
+  <form id="computer-form" method="dialog">
+    <h2>Play against the computer</h2>
+    <p id="computer-warning" class="warning" hidden>The current game has unsaved moves and will be discarded.</p>
+    <fieldset class="choice">
+      <legend>Your colour</legend>
+      <div class="options">
+        <label><input type="radio" name="colour" value="red" checked><span>Red</span></label>
+        <label><input type="radio" name="colour" value="black"><span>Black</span></label>
+      </div>
+    </fieldset>
+    <fieldset class="choice">
+      <legend>First move</legend>
+      <div class="options">
+        <label><input type="radio" name="first" value="you" checked><span>You</span></label>
+        <label><input type="radio" name="first" value="computer"><span>Computer</span></label>
+      </div>
+    </fieldset>
+    <fieldset class="choice">
+      <legend>Level</legend>
+      <div class="options">
+        <label><input type="radio" name="level" value="easy"><span>Easy</span></label>
+        <label><input type="radio" name="level" value="medium" checked><span>Medium</span></label>
+        <label><input type="radio" name="level" value="hard"><span>Hard</span></label>
+      </div>
+    </fieldset>
+    <div class="dialog-actions">
+      <button class="btn primary" value="start">Start game</button>
+      <button class="btn" value="" formnovalidate>Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="confirm-dialog">
+  <form method="dialog">
+    <p id="confirm-message"></p>
+    <div class="dialog-actions">
+      <button class="btn primary" value="ok">Load game</button>
+      <button class="btn" value="">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<input id="file-input" type="file" accept=".json,application/json" hidden>
+<div id="toast" class="toast" role="status" hidden></div>
+
+<script id="engine-worker" type="text/plain">/*__WORKER__*/</script>
+<script>/*__JS__*/</script>
+</body>
+</html>
