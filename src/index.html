@@ -45,10 +45,13 @@
     <button id="brand-home" class="brand" type="button" title="Back to the home page">SIX</button>
     <nav class="toolbar">
       <button id="btn-home" class="btn small" type="button">Home</button>
-      <button id="btn-undo" class="btn small play-only" type="button">Undo</button>
-      <button id="btn-save" class="btn small play-only" type="button">Save</button>
-      <button id="btn-load" class="btn small play-only" type="button">Load</button>
-      <button id="btn-new" class="btn small primary play-only" type="button">New game</button>
+      <button id="btn-undo" class="btn small" type="button">Undo</button>
+      <button id="btn-save" class="btn small" type="button">Save</button>
+      <button id="btn-load" class="btn small" type="button">Load</button>
+      <button id="btn-new" class="btn small primary" type="button">New game</button>
+      <button id="btn-explore" class="btn small" type="button" hidden>Explore</button>
+      <button id="btn-exit-explore" class="btn small" type="button" hidden>Exit explore mode</button>
+      <button id="btn-play-here" class="btn small primary" type="button" hidden>Play from here</button>
     </nav>
   </header>
 
@@ -58,10 +61,13 @@
         <span class="swatch"></span><span id="red-name" class="player-name">Red</span>
         <span id="red-badge" class="badge" hidden></span>
       </div>
-      <div class="player-stats">
-        <span><b id="red-hand">21</b> to place</span>
-        <span><b id="red-board">0</b> on board</span>
-        <span id="red-removed-wrap" hidden><b id="red-removed">0</b> removed</span>
+      <div class="player-body">
+        <div class="player-stats">
+          <span><b id="red-hand">21</b> to place</span>
+          <span><b id="red-board">0</b> on board</span>
+          <span id="red-removed-wrap" hidden><b id="red-removed">0</b> removed</span>
+        </div>
+        <svg id="red-tray" class="tray" viewBox="0 0 78 30" aria-hidden="true"></svg>
       </div>
     </div>
 
@@ -76,21 +82,37 @@
         <span class="swatch"></span><span id="black-name" class="player-name">Black</span>
         <span id="black-badge" class="badge" hidden></span>
       </div>
-      <div class="player-stats">
-        <span><b id="black-hand">21</b> to place</span>
-        <span><b id="black-board">0</b> on board</span>
-        <span id="black-removed-wrap" hidden><b id="black-removed">0</b> removed</span>
+      <div class="player-body">
+        <div class="player-stats">
+          <span><b id="black-hand">21</b> to place</span>
+          <span><b id="black-board">0</b> on board</span>
+          <span id="black-removed-wrap" hidden><b id="black-removed">0</b> removed</span>
+        </div>
+        <svg id="black-tray" class="tray" viewBox="0 0 78 30" aria-hidden="true"></svg>
       </div>
     </div>
   </section>
 
-  <section class="eval analysis-only">
+  <section id="eval" class="eval" hidden>
     <div id="eval-score" class="eval-score"></div>
     <div class="eval-bar"><div id="eval-fill" class="eval-fill"></div></div>
     <div id="eval-note" class="eval-note"></div>
   </section>
 
   <div class="board-wrap">
+    <aside id="moves-panel" class="moves-panel" hidden>
+      <h2 id="moves-title"></h2>
+      <div class="effort">
+        <span id="effort-label" class="effort-label">Look ahead</span>
+        <div id="effort-buttons" class="effort-buttons" role="group" aria-labelledby="effort-label"></div>
+      </div>
+      <table>
+        <thead><tr><th>Move</th><th>Score</th></tr></thead>
+        <tbody id="moves-rows"></tbody>
+      </table>
+      <p id="moves-note" class="moves-note"></p>
+      <p class="moves-note moves-key">Scores above 0 mean red is ahead, below 0 black.</p>
+    </aside>
     <svg id="board" role="img" aria-label="Game board"><g id="layer"></g></svg>
     <div class="zoom">
       <button id="zoom-in" type="button" aria-label="Zoom in" title="Zoom in">+</button>
@@ -99,7 +121,7 @@
     </div>
   </div>
 
-  <footer class="stepper analysis-only">
+  <footer id="stepper" class="stepper" hidden>
     <button id="step-first" type="button" aria-label="Go to the start of the game" title="Start of the game (Home)">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h2.5v12H4zM16 4 8 10l8 6z"/></svg>
     </button>
@@ -166,7 +188,7 @@
   <form method="dialog">
     <p id="confirm-message"></p>
     <div class="dialog-actions">
-      <button class="btn primary" value="ok">Load game</button>
+      <button id="confirm-ok" class="btn primary" value="ok">Continue</button>
       <button class="btn" value="">Cancel</button>
     </div>
   </form>

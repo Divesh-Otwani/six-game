@@ -41,6 +41,14 @@ export interface SearchLimits {
    * score (used in training to choose among good moves at random).
    */
   scoreMargin?: number;
+  /** How many of the best first moves to rank with exact scores (default 1). */
+  lines?: number;
+}
+
+export interface SearchLine {
+  move: number;
+  /** Score for the player to move after this move. */
+  score: number;
 }
 
 export interface SearchResult {
@@ -50,6 +58,8 @@ export interface SearchResult {
   score: number;
   depth: number;
   nodes: number;
+  /** The best first moves, best first; as many as were asked for and exist. */
+  lines: SearchLine[];
 }
 
 export class Searcher {
@@ -113,13 +123,14 @@ export class Searcher {
     this.nodeLimit = limits.maxNodes ?? Infinity;
     const maxDepth = Math.min(limits.maxDepth ?? 64, 64);
     const margin = limits.scoreMargin ?? 0;
+    const lineCount = Math.max(1, Math.floor(limits.lines ?? 1));
 
     const moves = this.rootMoves;
     const scores = this.rootScores;
     const order = this.rootOrder;
     const n = board.genMoves(moves, this.rootGain);
     this.rootCount = n;
-    const result: SearchResult = { best: -1, score: 0, depth: 0, nodes: 0 };
+    const result: SearchResult = { best: -1, score: 0, depth: 0, nodes: 0, lines: [] };
     if (n === 0) {
       result.score = this.evaluate();
       return result;
@@ -135,6 +146,8 @@ export class Searcher {
       this.canAbort = depth > 1;
       let best = -INFINITE;
       let bestIndex = -1;
+      /** The best scores of this pass, highest first; at most `lineCount` of them. */
+      const top: number[] = [];
       for (let k = 0; k < n; k++) {
         const index = order[k];
         board.make(moves[index]);
@@ -144,7 +157,13 @@ export class Searcher {
         else if (outcome === LOSS) score = -(MATE - 1);
         else if (outcome === DRAW) score = 0;
         else {
-          const floor = best === -INFINITE ? -INFINITE : best - margin;
+          // A move needs an exact score only if it can still enter the ranked lines
+          // (or, in training, come within the margin of the best).
+          let floor = -INFINITE;
+          if (best > -INFINITE) {
+            const lowestRanked = top.length < lineCount ? -INFINITE : top[lineCount - 1];
+            floor = Math.min(lowestRanked, best - margin);
+          }
           score = -this.negamax(depth - 1, -INFINITE, -floor, 1);
         }
         board.unmake();
@@ -154,13 +173,23 @@ export class Searcher {
           best = score;
           bestIndex = index;
         }
+        let at = top.length;
+        while (at > 0 && top[at - 1] < score) at--;
+        top.splice(at, 0, score);
+        if (top.length > lineCount) top.pop();
       }
       if (bestIndex < 0) break;
+      // Several ranked lines are only comparable if they all come from one finished pass.
+      if (this.aborted && lineCount > 1) break;
       result.best = moves[bestIndex];
       result.score = best;
       result.depth = depth;
       result.nodes = this.nodes;
       order.subarray(0, n).sort((a, b) => scores[b] - scores[a] || a - b);
+      result.lines = [{ move: result.best, score: best }];
+      for (let k = 0; k < n && result.lines.length < lineCount; k++) {
+        if (order[k] !== bestIndex) result.lines.push({ move: moves[order[k]], score: scores[order[k]] });
+      }
       onIteration?.(result);
       if (this.aborted || Math.abs(best) > MATE_BOUND) break;
     }

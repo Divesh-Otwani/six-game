@@ -4,7 +4,7 @@
 import type { GameState, Move } from '../game.ts';
 import { EngineBoard } from './board.ts';
 import { MATE, MATE_BOUND, Searcher } from './search.ts';
-import type { SearchLimits } from './search.ts';
+import type { SearchLimits, SearchResult } from './search.ts';
 import { trainedWeights } from './trained.ts';
 
 export interface EngineLimits {
@@ -12,6 +12,16 @@ export interface EngineLimits {
   timeMs?: number;
   /** How many turns ahead to look at most. */
   maxDepth?: number;
+  /** How many of the best next moves to report, each with its own score (default 1). */
+  lines?: number;
+}
+
+/** One of the best next moves, with the score of the position after it. */
+export interface EngineLine {
+  move: Move;
+  /** As in EngineInfo: positive for red, negative for black. */
+  score: number;
+  mate: number | null;
 }
 
 export interface EngineInfo {
@@ -29,6 +39,8 @@ export interface EngineInfo {
   depth: number;
   /** The move the engine would play, or null if there is none. */
   best: Move | null;
+  /** The best next moves for the player to move, best first. */
+  lines: EngineLine[];
   /** False for progress reports while the engine is still thinking. */
   done: boolean;
 }
@@ -46,27 +58,29 @@ export function think(
   const board = EngineBoard.fromState(state);
   const redSign = state.turn === 'red' ? 1 : -1;
 
-  const describe = (score: number, depth: number, best: number, done: boolean): EngineInfo => {
+  /** Turns a score for the player to move into one that is positive when red is ahead. */
+  const forRed = (score: number): { score: number; mate: number | null } => {
     let mate: number | null = null;
     if (score > MATE_BOUND) mate = redSign * Math.ceil((MATE - score) / 2);
     else if (score < -MATE_BOUND) mate = -redSign * Math.ceil((MATE + score) / 2);
-    const clamped = Math.max(-SCORE_LIMIT, Math.min(SCORE_LIMIT, score));
-    return {
-      score: redSign * clamped,
-      mate,
-      depth,
-      best: best < 0 ? null : board.toMove(best),
-      done,
-    };
+    return { score: redSign * Math.max(-SCORE_LIMIT, Math.min(SCORE_LIMIT, score)), mate };
   };
 
-  const searchLimits: SearchLimits = { timeMs: limits.timeMs, maxDepth: limits.maxDepth };
-  const result = searcher.search(
-    board,
-    searchLimits,
-    onInfo && ((r) => onInfo(describe(r.score, r.depth, r.best, false))),
-  );
-  const info = describe(result.score, result.depth, result.best, true);
+  const describe = (result: SearchResult, done: boolean): EngineInfo => ({
+    ...forRed(result.score),
+    depth: result.depth,
+    best: result.best < 0 ? null : board.toMove(result.best),
+    lines: result.lines.map((line) => ({ move: board.toMove(line.move), ...forRed(line.score) })),
+    done,
+  });
+
+  const searchLimits: SearchLimits = {
+    timeMs: limits.timeMs,
+    maxDepth: limits.maxDepth,
+    lines: limits.lines,
+  };
+  const result = searcher.search(board, searchLimits, onInfo && ((r) => onInfo(describe(r, false))));
+  const info = describe(result, true);
   onInfo?.(info);
   return info;
 }

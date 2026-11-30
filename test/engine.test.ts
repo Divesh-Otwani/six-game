@@ -195,6 +195,27 @@ test('the engine finds a move that makes two threats at once', () => {
   assert.equal(info.mate, 2, 'red wins on the move after');
 });
 
+test('the engine ranks several next moves, best first for the player to move', () => {
+  const red: Cell[] = [[0, 0], [1, 0], [3, 0], [4, 0], [2, -2], [2, -1], [2, 1], [2, 2]];
+  const black: Cell[] = [[6, 2], [7, 2], [6, 4], [7, 4], [9, 1], [10, 1], [9, 5], [10, 5]];
+  const forRed = think(position(red, black, 'red'), { maxDepth: 4, lines: 4 });
+  assert.equal(forRed.lines.length, 4);
+  assert.deepEqual(forRed.lines[0].move, { type: 'place', to: at(2, 0) });
+  assert.equal(forRed.lines[0].mate, 2);
+  assert.equal(forRed.lines[0].score, forRed.score);
+  assert.equal(new Set(forRed.lines.map((line) => hexKey(line.move.to))).size, 4, 'four different moves');
+  for (let i = 1; i < 4; i++) assert.ok(forRed.lines[i].score <= forRed.lines[i - 1].score);
+  assert.equal(forRed.lines[1].mate, null, 'only the fork wins by force');
+
+  // With the colours swapped black is to move: its best move is the one worst for red.
+  const forBlack = think(position(black, red, 'black'), { maxDepth: 4, lines: 4 });
+  assert.equal(forBlack.lines[0].mate, -2);
+  for (let i = 1; i < 4; i++) assert.ok(forBlack.lines[i].score >= forBlack.lines[i - 1].score);
+  assert.deepEqual(forBlack.lines.map((line) => line.score), forRed.lines.map((line) => -line.score));
+
+  assert.equal(think(position(red, black, 'red'), { maxDepth: 2 }).lines.length, 1);
+});
+
 test('in the moving phase the engine plays legal moves and takes a win', () => {
   const state = position(
     [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0], [0, -1]],

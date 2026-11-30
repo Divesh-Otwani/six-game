@@ -15,7 +15,9 @@ import {
 } from './game.ts';
 import type { GameState, LiftAnalysis, Move, Player, Result } from './game.ts';
 import { EngineClient } from './engineClient.ts';
-import type { EngineInfo, EngineLimits } from './engine/index.ts';
+import type { EngineInfo, EngineLimits, EngineLine } from './engine/index.ts';
+import { labelMoves } from './hints.ts';
+import type { MoveLabels } from './hints.ts';
 import { PanZoom } from './panzoom.ts';
 import { parseSave, saveFileName, serializeGame } from './save.ts';
 import type { ComputerOpponent, Level, SavedGame } from './save.ts';
@@ -24,6 +26,7 @@ const HEX_SIZE = 32;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PIECE_POINTS = hexPolygonPoints(HEX_SIZE - 1.5);
 const TARGET_POINTS = hexPolygonPoints(HEX_SIZE - 4);
+const HINT_POINTS = hexPolygonPoints(HEX_SIZE - 3);
 const PLAYERS: readonly Player[] = ['red', 'black'];
 const NAMES: Record<Player, string> = { red: 'Red', black: 'Black' };
 const MAX_SAVE_BYTES = 1_000_000;
@@ -38,6 +41,15 @@ const LEVEL_LIMITS: Record<Level, EngineLimits> = {
 /** The computer never answers faster than this, so its moves can be followed. */
 const MIN_THINKING_MS = 600;
 const ANALYSIS_LIMITS: EngineLimits = { timeMs: 2000 };
+/** How many of the best next moves the engine ranks in explore mode. */
+const SUGGESTED_MOVES = 4;
+/** The choices for how long the engine may think about those moves. */
+const EFFORTS = [
+  { name: 'Low', timeMs: 3_000, limit: 'up to 3 seconds' },
+  { name: 'Medium', timeMs: 15_000, limit: 'up to 15 seconds' },
+  { name: 'High', timeMs: 60_000, limit: 'up to 1 minute' },
+  { name: 'Very high', timeMs: 120_000, limit: 'up to 2 minutes' },
+];
 
 /** A piece picked up during the movement phase that has not been put down yet. */
 interface Selection {
@@ -47,13 +59,32 @@ interface Selection {
   keep: Hex | null;
 }
 
-/** A finished or unfinished game opened for stepping through, move by move. */
-interface Analysis {
+/**
+ * A saved game opened for stepping through, move by move: either to analyse it, or
+ * (after "Load saved game") to choose the position to play on from.
+ */
+interface Review {
   /** The position after each number of moves: `states[0]` is the empty board. */
   states: GameState[];
   index: number;
+  /** True for "Analyze saved game": positions are scored and explore mode is offered. */
+  analysed: boolean;
+  /** The computer opponent recorded in the file, kept for "Play from here". */
+  computer: ComputerOpponent | null;
   /** The engine's latest report on each position, once it has been asked. */
   scores: (EngineInfo | undefined)[];
+  explore: Explore | null;
+}
+
+/** Explore mode: trying out moves for both sides from a position of the analysed game. */
+interface Explore {
+  /** The position explore mode was entered from. */
+  start: GameState;
+  state: GameState;
+  /** The engine's reports, by number of moves tried since `start`. */
+  scores: (EngineInfo | undefined)[];
+  /** The look-ahead setting (an index into EFFORTS) each report was made with. */
+  efforts: number[];
 }
 
 function byId<T extends Element = HTMLElement>(id: string): T {
@@ -76,6 +107,22 @@ const newDialog = byId<HTMLDialogElement>('new-dialog');
 const newWarning = byId('new-warning');
 const confirmDialog = byId<HTMLDialogElement>('confirm-dialog');
 const confirmMessage = byId('confirm-message');
+const confirmOk = byId('confirm-ok');
+const exploreButton = byId<HTMLButtonElement>('btn-explore');
+const playHereButton = byId<HTMLButtonElement>('btn-play-here');
+const movesPanel = byId('moves-panel');
+const movesTitle = byId('moves-title');
+const movesRows = byId('moves-rows');
+const movesNote = byId('moves-note');
+const effortButtons = EFFORTS.map(({ name, limit }, index) => {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = name;
+  button.title = `Think for ${limit} about each position`;
+  button.addEventListener('click', () => setEffort(index));
+  byId('effort-buttons').append(button);
+  return button;
+});
 const toastBox = byId('toast');
 const showSpotsToggle = byId<HTMLInputElement>('show-spots');
 const computerDialog = byId<HTMLDialogElement>('computer-dialog');
@@ -92,7 +139,7 @@ const stepButtons = {
   last: byId<HTMLButtonElement>('step-last'),
 };
 
-/** The game being played. It is kept while another game is open for analysis. */
+/** The game being played. It is kept while a saved game is open for stepping through. */
 let game: GameState = createGame();
 let hasGame = false;
 let selection: Selection | null = null;
@@ -103,14 +150,16 @@ let thinking = false;
 /** Changes whenever the computer's current thinking should be thrown away. */
 let thinkingTicket = 0;
 const engine = new EngineClient();
-/** Set while the game screen shows a game for analysis instead of the game being played. */
-let analysis: Analysis | null = null;
+/** Set while the game screen shows a saved game instead of the game being played. */
+let review: Review | null = null;
 /** What the next file chosen in the file dialog is for. */
 let loadPurpose: 'play' | 'analysis' = 'play';
-/** True while the board view is still framed for an analysed game. */
-let viewFramedForAnalysis = false;
+/** True while the board view is still framed for a saved game rather than the game being played. */
+let viewFramedForReview = false;
 /** True when the game has moves that have not been saved to a file. */
 let unsaved = false;
+/** How long the engine thinks in explore mode: an index into EFFORTS. */
+let effort = 0;
 /** Whether the spots where a piece can go are outlined on the board. */
 let showSpots = readShowSpots();
 
@@ -133,6 +182,20 @@ function setShowSpots(show: boolean): void {
   render();
 }
 
+/** The 21 slots of each player's tray of pieces still to place, in three staggered rows. */
+const TRAYS: Record<Player, SVGPolygonElement[]> = { red: [], black: [] };
+for (const player of PLAYERS) {
+  const tray = byId<SVGSVGElement>(`${player}-tray`);
+  for (let i = 0; i < PIECES_PER_PLAYER; i++) {
+    const row = Math.floor(i / 7);
+    const slot = document.createElementNS(SVG_NS, 'polygon');
+    slot.setAttribute('points', hexPolygonPoints(4.8));
+    slot.setAttribute('transform', `translate(${5.2 + (i % 7) * 10.4 + (row % 2) * 5.2} ${6 + row * 9})`);
+    TRAYS[player].push(slot);
+    tray.append(slot);
+  }
+}
+
 const panZoom = new PanZoom(boardSvg, boardLayer, (x, y) =>
   onCellClick(pixelToHex(x, y, HEX_SIZE)),
 );
@@ -140,12 +203,19 @@ const panZoom = new PanZoom(boardSvg, boardLayer, (x, y) =>
 // ---------------------------------------------------------------------------
 // Game flow
 
-/** The position on screen: a step of the analysed game, or the game being played. */
-const shownState = (): GameState => (analysis ? analysis.states[analysis.index] : game);
+/** The position on screen: the explored line, a step of a saved game, or the game being played. */
+function shownState(): GameState {
+  if (!review) return game;
+  return review.explore ? review.explore.state : review.states[review.index];
+}
+
+/** True when clicking the board makes moves: while playing (on your turn) or exploring. */
+const canMove = (): boolean =>
+  review ? review.explore !== null : !thinking && !isComputerTurn();
 
 function showHome(): void {
   stopThinking();
-  analysis = null;
+  review = null;
   selection = null;
   toastBox.classList.remove('raised');
   homeScreen.hidden = false;
@@ -155,7 +225,7 @@ function showHome(): void {
 
 function continueGame(): void {
   showGame();
-  if (viewFramedForAnalysis) fitBoard();
+  if (viewFramedForReview) fitBoard();
   computerTurn();
 }
 
@@ -171,18 +241,26 @@ function startGame(state: GameState, opponent: ComputerOpponent | null): void {
   computer = opponent;
   hasGame = true;
   selection = null;
-  analysis = null;
+  review = null;
   unsaved = false;
   showGame();
   fitBoard();
   computerTurn();
 }
 
-function startAnalysis(finalState: GameState): void {
+/** Opens a saved game for stepping through: at its start to analyse it, at its end to play on. */
+function startReview(saved: SavedGame, analysed: boolean): void {
   stopThinking();
-  const states = [createGame(finalState.firstPlayer)];
-  for (const move of finalState.moves) states.push(applyMove(states[states.length - 1], move));
-  analysis = { states, index: 0, scores: [] };
+  const states = [createGame(saved.state.firstPlayer)];
+  for (const move of saved.state.moves) states.push(applyMove(states[states.length - 1], move));
+  review = {
+    states,
+    index: analysed ? 0 : states.length - 1,
+    analysed,
+    computer: saved.computer,
+    scores: [],
+    explore: null,
+  };
   selection = null;
   showGame();
   fitBoard();
@@ -190,26 +268,126 @@ function startAnalysis(finalState: GameState): void {
 }
 
 function stepTo(index: number): void {
-  if (!analysis) return;
-  analysis.index = Math.min(Math.max(index, 0), analysis.states.length - 1);
+  if (!review || review.explore) return;
+  review.index = Math.min(Math.max(index, 0), review.states.length - 1);
   render();
   scorePosition();
 }
 
-/** Asks the engine to score the position shown in analysis mode, unless it already has. */
+function enterExplore(): void {
+  if (!review || review.explore) return;
+  const start = review.states[review.index];
+  // The score already worked out is shown until the engine has ranked the next moves too.
+  const known = review.scores[review.index];
+  review.explore = {
+    start,
+    state: start,
+    scores: [known && { ...known, lines: [], done: false }],
+    efforts: [],
+  };
+  selection = null;
+  render();
+  scorePosition();
+}
+
+/** Leaves explore mode, back to the position it was entered from. */
+function exitExplore(): void {
+  if (!review?.explore) return;
+  // Keep the score worked out for the starting position while exploring.
+  if (review.explore.scores[0]?.done) review.scores[review.index] = review.explore.scores[0];
+  review.explore = null;
+  selection = null;
+  render();
+  scorePosition();
+}
+
+/** Number of moves tried so far in explore mode. */
+const exploreDepth = (explore: Explore): number =>
+  explore.state.moves.length - explore.start.moves.length;
+
+/** Starts a game from the position on screen, replacing the game being played. */
+async function playFromHere(): Promise<void> {
+  if (!review) return;
+  const state = shownState();
+  if (state.result) return;
+  if (unsaved) {
+    confirmMessage.textContent =
+      'Play from here? The game you were playing has unsaved moves and will be discarded.';
+    confirmOk.textContent = 'Play from here';
+    if ((await ask(confirmDialog)) !== 'ok') return;
+  }
+  // Moves tried in explore mode exist nowhere else, so they count as unsaved.
+  const explored = review.explore !== null && exploreDepth(review.explore) > 0;
+  startGame(state, review.computer);
+  unsaved = explored;
+}
+
+/** The engine's report on the position on screen, and where to store a new one. */
+function scoreSlot(current: Review): { scores: (EngineInfo | undefined)[]; slot: number } {
+  return current.explore
+    ? { scores: current.explore.scores, slot: exploreDepth(current.explore) }
+    : { scores: current.scores, slot: current.index };
+}
+
+/** Asks the engine to score the position shown while analysing, unless it already has. */
 function scorePosition(): void {
-  const current = analysis;
-  if (!current) return;
-  const index = current.index;
-  if (current.states[index].result || current.scores[index]?.done) {
+  const current = review;
+  if (!current || !current.analysed) return;
+  const explore = current.explore;
+  const state = shownState();
+  const { scores, slot } = scoreSlot(current);
+  // In explore mode a finished report is redone if more look-ahead has been asked for since.
+  const settled = scores[slot]?.done && (!explore || explore.efforts[slot] >= effort);
+  if (state.result || settled) {
     engine.cancel();
     return;
   }
-  engine.request(current.states[index], ANALYSIS_LIMITS, (info) => {
-    if (analysis !== current) return;
-    current.scores[index] = info;
-    if (current.index === index) renderScore();
+  const limits = explore
+    ? { timeMs: EFFORTS[effort].timeMs, lines: SUGGESTED_MOVES }
+    : ANALYSIS_LIMITS;
+  if (explore) explore.efforts[slot] = effort;
+  // An earlier report stays on screen, marked unfinished, until the new search has
+  // looked at least as far ahead; a search always starts again from one turn ahead.
+  const earlier = scores[slot];
+  if (earlier?.done) {
+    scores[slot] = { ...earlier, done: false };
+    renderPanels();
+  }
+  engine.request(state, limits, (info) => {
+    if (review !== current || current.explore !== explore) return;
+    if (!info.done && earlier && earlier.lines.length > 0 && info.depth < earlier.depth) return;
+    scores[slot] = info;
+    if (shownState() !== state) return;
+    // In explore mode the report also changes the suggestions drawn on the board.
+    if (explore) render();
+    else renderScore();
   });
+}
+
+/** Changes how long the engine thinks in explore mode, and thinks again if that is longer. */
+function setEffort(index: number): void {
+  effort = index;
+  render();
+  scorePosition();
+}
+
+interface Suggestions {
+  lines: EngineLine[];
+  labels: MoveLabels;
+}
+
+/** The engine's best next moves for the position being explored, with their labels. */
+function suggestions(): Suggestions | null {
+  if (!review?.explore || shownState().result) return null;
+  const { scores, slot } = scoreSlot(review);
+  const seen = new Set<string>();
+  // Two moves that differ only in which group stays would get the same labels.
+  const lines = (scores[slot]?.lines ?? []).filter(({ move }) => {
+    const name = move.type === 'place' ? hexKey(move.to) : `${hexKey(move.from)}>${hexKey(move.to)}`;
+    return !seen.has(name) && seen.add(name);
+  });
+  if (lines.length === 0) return null;
+  return { lines, labels: labelMoves(lines.map((line) => line.move)) };
 }
 
 const isComputerTurn = (): boolean =>
@@ -217,7 +395,7 @@ const isComputerTurn = (): boolean =>
 
 /** Lets the computer move if it is its turn in the game being played. */
 function computerTurn(): void {
-  if (analysis || thinking || !computer || !isComputerTurn()) return;
+  if (review || thinking || !computer || !isComputerTurn()) return;
   thinking = true;
   const ticket = ++thinkingTicket;
   const started = performance.now();
@@ -240,14 +418,26 @@ function stopThinking(): void {
 }
 
 function commit(move: Move): void {
+  let next: GameState;
   try {
-    game = applyMove(game, move);
+    next = applyMove(shownState(), move);
   } catch (error) {
     if (!(error instanceof IllegalMoveError)) throw error;
     toast(error.message, true);
     return;
   }
   selection = null;
+  const explore = review?.explore;
+  if (explore) {
+    explore.state = next;
+    // Reports for moves that were taken back and replaced no longer apply.
+    explore.scores.length = exploreDepth(explore);
+    explore.efforts.length = exploreDepth(explore);
+    render();
+    scorePosition();
+    return;
+  }
+  game = next;
   unsaved = true;
   render();
   computerTurn();
@@ -264,6 +454,14 @@ function undo(): void {
   if (selection) {
     selection = null;
     render();
+    return;
+  }
+  if (review) {
+    const explore = review.explore;
+    if (!explore || exploreDepth(explore) === 0) return;
+    explore.state = replay(explore.state.firstPlayer, explore.state.moves.slice(0, -1));
+    render();
+    scorePosition();
     return;
   }
   if (ownMoves() === 0) return;
@@ -294,49 +492,52 @@ function doomedKeys(sel: Selection): Set<string> {
   const kept = keptGroup(sel);
   const safe = new Set((kept ? [kept] : sel.lift.largest).flat().map(hexKey));
   const doomed = new Set<string>();
-  for (const key of game.board.keys()) {
+  for (const key of shownState().board.keys()) {
     if (!safe.has(key) && key !== hexKey(sel.from)) doomed.add(key);
   }
   return doomed;
 }
 
+/** The spots where the player to move may put a piece right now. */
 function currentTargets(): Hex[] {
-  if (game.result) return [];
-  if (phaseOf(game) === 'placement') return placementTargets(game);
+  const state = shownState();
+  if (state.result || !canMove()) return [];
+  if (phaseOf(state) === 'placement') return placementTargets(state);
   if (!selection || needsChoice(selection)) return [];
-  return destinationTargets(game, selection.from, selection.keep ?? undefined);
+  return destinationTargets(state, selection.from, selection.keep ?? undefined);
 }
 
 /** Why a piece cannot be placed on an empty cell that is not a legal spot. */
-function placementProblem(cell: Hex): string {
-  if (game.board.size === 0) return 'Place the first piece on the outlined spot.';
-  const touchesOwn = neighborsOf(cell).some((n) => game.board.get(hexKey(n)) === game.turn);
-  if (game.moves.length === 2 && touchesOwn) {
+function placementProblem(state: GameState, cell: Hex): string {
+  if (state.board.size === 0) return 'Place the first piece on the outlined spot.';
+  const touchesOwn = neighborsOf(cell).some((n) => state.board.get(hexKey(n)) === state.turn);
+  if (state.moves.length === 2 && touchesOwn) {
     return 'Your second piece may not touch your first piece.';
   }
   return 'A piece must touch a piece already on the board.';
 }
 
 function pickUp(cell: Hex): void {
-  selection = { from: cell, lift: analyzeLift(game, cell), keep: null };
+  selection = { from: cell, lift: analyzeLift(shownState(), cell), keep: null };
   render();
 }
 
 function onCellClick(cell: Hex): void {
-  if (analysis || game.result || thinking || isComputerTurn()) return;
+  const state = shownState();
+  if (state.result || !canMove()) return;
   const key = hexKey(cell);
   const isTarget = currentTargets().some((t) => hexKey(t) === key);
 
   // With the outlines hidden, a click on a spot that is not allowed explains why.
-  const explain = !showSpots && !isTarget && !game.board.has(key);
+  const explain = !showSpots && !isTarget && !state.board.has(key);
 
-  if (phaseOf(game) === 'placement') {
+  if (phaseOf(state) === 'placement') {
     if (isTarget) commit({ type: 'place', to: cell });
-    else if (explain) toast(placementProblem(cell));
+    else if (explain) toast(placementProblem(state, cell));
     return;
   }
 
-  const ownPiece = game.board.get(key) === game.turn;
+  const ownPiece = state.board.get(key) === state.turn;
   if (!selection) {
     if (ownPiece) pickUp(cell);
     return;
@@ -373,8 +574,8 @@ function resultText(result: Result): string {
   return `${winner} wins — ${NAMES[otherPlayer(result.winner)]} has fewer than 6 pieces.`;
 }
 
-/** Describes the move that led to the position shown in analysis mode. */
-function analysisText({ states, index }: Analysis): string {
+/** Describes the move that led to the position shown while stepping through a saved game. */
+function moveText({ states, index }: Review): string {
   const state = states[index];
   if (index === 0) {
     if (states.length === 1) return 'This saved game has no moves yet.';
@@ -394,12 +595,13 @@ function analysisText({ states, index }: Analysis): string {
 }
 
 function statusText(): string {
-  if (analysis) return analysisText(analysis);
-  if (game.result) return resultText(game.result);
-  if (isComputerTurn()) return `${NAMES[game.turn]} (computer) is thinking…`;
-  const who = NAMES[game.turn];
-  if (phaseOf(game) === 'placement') {
-    if (game.moves.length === 2) return `${who}: place a piece. It may not touch your first piece.`;
+  if (review && !review.explore) return moveText(review);
+  const state = shownState();
+  if (state.result) return resultText(state.result);
+  if (!review && isComputerTurn()) return `${NAMES[state.turn]} (computer) is thinking…`;
+  const who = NAMES[state.turn];
+  if (phaseOf(state) === 'placement') {
+    if (state.moves.length === 2) return `${who}: place a piece. It may not touch your first piece.`;
     return `${who}: place a piece.`;
   }
   if (!selection) return `${who}: pick up one of your pieces.`;
@@ -415,9 +617,14 @@ function statusText(): string {
 }
 
 function phaseText(): string {
-  if (analysis) {
-    if (analysis.index === 0) return 'Analysis · Start';
-    return `Analysis · Move ${analysis.index} of ${analysis.states.length - 1}`;
+  if (review?.explore) {
+    const tried = exploreDepth(review.explore);
+    return tried === 0 ? 'Explore mode' : `Explore mode · ${tried} ${tried === 1 ? 'move' : 'moves'} tried`;
+  }
+  if (review) {
+    const mode = review.analysed ? 'Analysis' : 'Saved game';
+    if (review.index === 0) return `${mode} · Start`;
+    return `${mode} · Move ${review.index} of ${review.states.length - 1}`;
   }
   if (game.result) return 'Game over';
   return phaseOf(game) === 'placement' ? 'Phase 1 · Placing pieces' : 'Phase 2 · Moving pieces';
@@ -434,7 +641,8 @@ function renderPanels(): void {
     byId(`${player}-board`).textContent = String(onBoard);
     byId(`${player}-removed`).textContent = String(removed);
     byId(`${player}-removed-wrap`).hidden = removed === 0;
-    const isComputer = !analysis && computer?.plays === player;
+    TRAYS[player].forEach((slot, i) => slot.classList.toggle('used', i >= inHand));
+    const isComputer = !review && computer?.plays === player;
     byId(`${player}-name`).textContent = isComputer ? `${NAMES[player]} (computer)` : NAMES[player];
 
     const toMove = !result && state.turn === player;
@@ -450,21 +658,68 @@ function renderPanels(): void {
   statusLabel.textContent = statusText();
   statusLabel.classList.toggle('over', result !== null);
   cancelButton.hidden = selection === null;
-  undoButton.disabled = ownMoves() === 0 && selection === null;
 
-  gameScreen.classList.toggle('analysing', analysis !== null);
-  toastBox.classList.toggle('raised', analysis !== null);
-  if (analysis) {
-    const last = analysis.states.length - 1;
-    stepCounter.textContent = `${analysis.index} / ${last}`;
-    stepButtons.first.disabled = stepButtons.back.disabled = analysis.index === 0;
-    stepButtons.forward.disabled = stepButtons.last.disabled = analysis.index === last;
-    renderScore();
+  // Which controls there are depends on the mode: playing, stepping through a saved
+  // game, or exploring.
+  const explore = review?.explore ?? null;
+  const stepping = review !== null && !explore;
+  for (const id of ['btn-save', 'btn-load', 'btn-new']) byId(id).hidden = review !== null;
+  undoButton.hidden = stepping;
+  undoButton.disabled =
+    selection === null && (explore ? exploreDepth(explore) === 0 : ownMoves() === 0);
+  exploreButton.hidden = !stepping || !review?.analysed;
+  exploreButton.disabled = result !== null;
+  byId('btn-exit-explore').hidden = !explore;
+  playHereButton.hidden = !review;
+  playHereButton.disabled = result !== null;
+  byId('eval').hidden = !review?.analysed;
+  byId('stepper').hidden = !stepping;
+  gameScreen.classList.toggle('exploring', explore !== null);
+  toastBox.classList.toggle('raised', stepping);
+  if (review && stepping) {
+    const last = review.states.length - 1;
+    stepCounter.textContent = `${review.index} / ${last}`;
+    stepButtons.first.disabled = stepButtons.back.disabled = review.index === 0;
+    stepButtons.forward.disabled = stepButtons.last.disabled = review.index === last;
+  }
+  renderScore();
+  renderMovesPanel();
+}
+
+/** The table of the engine's best next moves, shown beside the board in explore mode. */
+function renderMovesPanel(): void {
+  const explore = review?.explore;
+  movesPanel.hidden = !explore;
+  if (!review || !explore) return;
+  const state = explore.state;
+  const { scores, slot } = scoreSlot(review);
+  const info = scores[slot];
+  const suggested = suggestions();
+  movesTitle.textContent = `Best moves for ${NAMES[state.turn]}`;
+  effortButtons.forEach((button, i) => button.setAttribute('aria-pressed', String(i === effort)));
+  movesRows.replaceChildren(
+    ...(suggested?.lines ?? []).map((line, i) => {
+      const row = document.createElement('tr');
+      const label = document.createElement('td');
+      const score = document.createElement('td');
+      label.textContent = suggested!.labels.rows[i];
+      score.textContent = scoreText(line);
+      row.append(label, score);
+      return row;
+    }),
+  );
+  if (state.result) movesNote.textContent = 'The game is over.';
+  else if (info?.done) movesNote.textContent = `Looked ${turns(info.depth)} ahead.`;
+  else {
+    const soFar = suggested && info ? ` ${turns(info.depth)} ahead so far,` : '';
+    movesNote.textContent = `Thinking…${soFar} ${EFFORTS[effort].limit}.`;
   }
 }
 
+const turns = (count: number): string => `${count} ${count === 1 ? 'turn' : 'turns'}`;
+
 /** The engine's score as text: "+1.3" when red is ahead, "-M2" when black wins in two moves. */
-function scoreText(info: EngineInfo): string {
+function scoreText(info: { score: number; mate: number | null }): string {
   if (info.mate !== null) return `${info.mate > 0 ? '+' : '−'}M${Math.abs(info.mate)}`;
   const value = (Math.abs(info.score) / 100).toFixed(1);
   if (value === '0.0') return '0.0';
@@ -472,7 +727,7 @@ function scoreText(info: EngineInfo): string {
 }
 
 function scoreNote(info: EngineInfo): string {
-  const depth = info.done ? `looked ${info.depth} turns ahead` : 'thinking…';
+  const depth = info.done ? `looked ${turns(info.depth)} ahead` : 'thinking…';
   if (info.mate !== null) {
     const moves = Math.abs(info.mate);
     return `${NAMES[info.mate > 0 ? 'red' : 'black']} can force a win in ${moves} ${moves === 1 ? 'move' : 'moves'}`;
@@ -484,11 +739,12 @@ function scoreNote(info: EngineInfo): string {
   return `${leader} ${lead} · ${depth}`;
 }
 
-/** Shows the engine's score for the position on screen in analysis mode. */
+/** Shows the engine's score for the position on screen while analysing. */
 function renderScore(): void {
-  if (!analysis) return;
-  const result = analysis.states[analysis.index].result;
-  const info = analysis.scores[analysis.index];
+  if (!review?.analysed) return;
+  const result = shownState().result;
+  const { scores, slot } = scoreSlot(review);
+  const info = scores[slot];
   let share = 0.5;
   if (result) {
     share = result.kind === 'draw' ? 0.5 : result.winner === 'red' ? 1 : 0;
@@ -514,8 +770,8 @@ function hexElement(cell: Hex, className: string, points: string): SVGPolygonEle
   return polygon;
 }
 
-/** In analysis mode: where the last moved piece came from, and the pieces that move removed. */
-function moveTraces({ states, index }: Analysis): SVGElement[] {
+/** While stepping: where the last moved piece came from, and the pieces that move removed. */
+function moveTraces({ states, index }: Review): SVGElement[] {
   const state = states[index];
   const move = state.moves[index - 1];
   if (move?.type !== 'move') return [];
@@ -535,8 +791,8 @@ function moveTraces({ states, index }: Analysis): SVGElement[] {
 function renderBoard(): void {
   const state = shownState();
   const result = state.result;
-  // Nothing on the board invites a click in analysis mode or on the computer's turn.
-  const interactive = !analysis && !isComputerTurn();
+  // Nothing on the board invites a click while stepping or on the computer's turn.
+  const interactive = canMove();
   const moving = interactive && !result && phaseOf(state) === 'movement';
   const choosing = selection !== null && needsChoice(selection);
   const liftedKey = selection ? hexKey(selection.from) : null;
@@ -546,9 +802,11 @@ function renderBoard(): void {
   );
   const lastMove = state.moves[state.moves.length - 1];
   const lastKey = lastMove ? hexKey(lastMove.to) : null;
+  // Suggested moves are hidden while a piece is picked up, to keep its landing spots clear.
+  const hints = selection ? null : (suggestions()?.labels.cells ?? null);
 
   const targets: SVGElement[] = [];
-  const pieces: SVGElement[] = analysis ? moveTraces(analysis) : [];
+  const pieces: SVGElement[] = review && !review.explore ? moveTraces(review) : [];
   const outlined: SVGElement[] = [];
 
   // The single starting spot is always outlined: there is nothing else to click on.
@@ -571,6 +829,9 @@ function renderBoard(): void {
     } else if (winCells.has(key)) {
       classes.push('win');
       onTop = true;
+    } else if (hints?.has(key)) {
+      classes.push('hinted');
+      onTop = true;
     }
     if (moving && !choosing && player === state.turn && key !== liftedKey) {
       classes.push('selectable');
@@ -579,7 +840,7 @@ function renderBoard(): void {
     const group = onTop ? outlined : pieces;
     group.push(hexElement(cell, classes.join(' '), PIECE_POINTS));
 
-    if (key === lastKey && !selection) {
+    if (key === lastKey && !selection && !hints?.has(key)) {
       const marker = document.createElementNS(SVG_NS, 'circle');
       const { x, y } = hexToPixel(cell, HEX_SIZE);
       marker.setAttribute('cx', x.toFixed(2));
@@ -588,6 +849,21 @@ function renderBoard(): void {
       marker.setAttribute('class', 'marker');
       outlined.push(marker);
     }
+  }
+
+  // Each suggested cell carries one label; an empty one is also drawn as a grey
+  // cell bordered in the colour of the piece that would go there.
+  for (const [key, label] of hints ?? []) {
+    const cell = parseHexKey(key);
+    const occupied = state.board.has(key);
+    if (!occupied) outlined.push(hexElement(cell, `hint ${state.turn}`, HINT_POINTS));
+    const text = document.createElementNS(SVG_NS, 'text');
+    const { x, y } = hexToPixel(cell, HEX_SIZE);
+    text.setAttribute('x', x.toFixed(2));
+    text.setAttribute('y', y.toFixed(2));
+    text.setAttribute('class', occupied ? 'hint-label on-piece' : 'hint-label');
+    text.textContent = label;
+    outlined.push(text);
   }
 
   // Outlined pieces are drawn last so their borders are not covered by neighbours.
@@ -600,13 +876,14 @@ function render(): void {
 }
 
 function fitBoard(): void {
-  // In analysis mode the view covers every cell used during the game, so that
+  // For a saved game the view covers every cell used during the game, so that
   // stepping through the moves never runs off the screen.
-  const cells = analysis
-    ? [...new Set(analysis.states.flatMap((state) => [...state.board.keys()]))].map(parseHexKey)
-    : [...game.board.keys()].map(parseHexKey).concat(currentTargets());
+  const keys = review ? review.states.flatMap((state) => [...state.board.keys()]) : [];
+  const cells = [...new Set([...keys, ...shownState().board.keys()])]
+    .map(parseHexKey)
+    .concat(currentTargets());
   if (cells.length === 0) cells.push({ q: 0, r: 0 });
-  viewFramedForAnalysis = analysis !== null;
+  viewFramedForReview = review !== null;
   // Wide enough that the ring of empty spots around the board is visible too.
   const margin = HEX_SIZE * 2.7;
   const bounds = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
@@ -721,18 +998,14 @@ async function loadFile(file: File): Promise<void> {
     toast(`Could not load ${file.name}. ${reason}`, true);
     return;
   }
-  // Analysing a file leaves the game being played untouched, so there is nothing to confirm.
-  if (loadPurpose === 'analysis') {
-    startAnalysis(loaded.state);
-    toast(`Analyzing ${file.name}`);
-    return;
-  }
-  if (unsaved) {
-    confirmMessage.textContent = `Load ${file.name}? The current game has unsaved moves and will be discarded.`;
-    if ((await ask(confirmDialog)) !== 'ok') return;
-  }
-  startGame(loaded.state, loaded.computer);
-  toast(`Loaded ${file.name}`);
+  // Opening a file leaves the game being played untouched until "Play from here" is
+  // pressed, so there is nothing to confirm yet.
+  startReview(loaded, loadPurpose === 'analysis');
+  toast(
+    loadPurpose === 'analysis'
+      ? `Analyzing ${file.name}`
+      : `Loaded ${file.name}. Step back if you like, then press Play from here.`,
+  );
 }
 
 function chooseFile(purpose: 'play' | 'analysis'): void {
@@ -758,9 +1031,12 @@ onClick('btn-new', () => void (computer ? newComputerGame() : newGame()));
 onClick('btn-save', () => void saveGame());
 onClick('btn-load', () => chooseFile('play'));
 onClick('step-first', () => stepTo(0));
-onClick('step-back', () => stepTo((analysis?.index ?? 0) - 1));
-onClick('step-forward', () => stepTo((analysis?.index ?? 0) + 1));
+onClick('step-back', () => stepTo((review?.index ?? 0) - 1));
+onClick('step-forward', () => stepTo((review?.index ?? 0) + 1));
 onClick('step-last', () => stepTo(Infinity));
+onClick('btn-explore', enterExplore);
+onClick('btn-exit-explore', exitExplore);
+onClick('btn-play-here', () => void playFromHere());
 onClick('btn-undo', undo);
 onClick('btn-cancel', undo);
 onClick('zoom-in', () => panZoom.zoomBy(1.3));
@@ -779,10 +1055,10 @@ fileInput.addEventListener('change', () => {
 
 document.addEventListener('keydown', (event) => {
   if (document.querySelector('dialog[open]')) return;
-  if (analysis) {
+  if (review && !review.explore) {
     const steps = new Map([
-      ['ArrowLeft', analysis.index - 1],
-      ['ArrowRight', analysis.index + 1],
+      ['ArrowLeft', review.index - 1],
+      ['ArrowRight', review.index + 1],
       ['Home', 0],
       ['End', Infinity],
     ]);

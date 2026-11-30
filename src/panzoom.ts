@@ -77,7 +77,8 @@ export class PanZoom {
       if (next.width === 0) return;
       const previous = this.frame;
       if (previous.width > 0) {
-        this.x += previous.left - next.left + (next.windowWidth - previous.windowWidth) / 2;
+        // Sideways the board stays centred in its own area, also when a panel opens beside it.
+        this.x += (next.width - previous.width) / 2;
         this.y += previous.top - next.top + (next.windowHeight - previous.windowHeight) / 2;
         this.apply();
       }

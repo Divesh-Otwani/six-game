@@ -40,8 +40,11 @@ The home page offers:
 - **Play against the computer**: choose your colour, who moves first, and a level.
   Easy looks one turn ahead, Medium three, and Hard thinks for three seconds a move.
   **Undo** takes back the computer's reply together with your move.
-- **Load saved game**: carry on playing a game saved earlier.
-- **Analyze saved game**: step through a saved game move by move (see below).
+- **Load saved game**: opens a saved game at its last position. Step back and forward
+  through its moves if you like, then press **Play from here** to carry on from the
+  position shown. Playing on from an earlier position drops the later moves.
+- **Analyze saved game**: step through a saved game move by move with the computer's
+  score, and try out other moves in explore mode (see below).
 - **Continue game**: appears when a game is in progress. **Home** in the game's toolbar
   brings you back here without losing it.
 - **Show where pieces can go**: turn this switch off to hide the dashed outlines. You
@@ -59,13 +62,14 @@ The home page offers:
 | Take back a move    | **Undo**                                                         |
 
 The panels at the top show whose turn it is and, for each player, how many pieces are
-still to be placed, how many are on the board, and how many have been removed. A white
-dot marks the piece played last.
+still to be placed, how many are on the board, and how many have been removed. The
+pieces still to be placed are also drawn as a small tray of hexagons that empties as
+they are used. A white dot marks the piece played last.
 
 ## Analysis mode
 
-**Analyze saved game** opens a saved game, finished or not, for review. Nothing can be
-played in this mode; the buttons under the board walk through the game instead:
+**Analyze saved game** opens a saved game, finished or not, for review, starting from
+the empty board. The buttons under the board walk through the game:
 
 | Button | Keyboard      | Goes to             |
 | ------ | ------------- | ------------------- |
@@ -91,6 +95,59 @@ seconds:
 
 The score is the computer's judgement, not a proof. Forced wins (the "M" scores) are
 checked against every reply, but only as far ahead as it had time to look.
+
+### Explore mode
+
+**Explore** (in the toolbar while analyzing) lets you try out moves from the position
+shown. The board turns light grey, and you play moves for both colours in turn under
+the normal rules. The score keeps updating for each position you reach.
+
+- **Undo** takes back the moves you tried, one at a time.
+- **Exit explore mode** returns to the position of the saved game you started from.
+
+A panel on the left lists the computer's best next moves (up to four) for the player
+to move, each with the score of the position after that move. The same labels are
+written on the board, in grey cells bordered in the colour of the piece that would go
+there:
+
+| Table entry | Meaning                                                                |
+| ----------- | ---------------------------------------------------------------------- |
+| `3`         | Placing phase: the 3rd best move is to place a piece on the cell marked 3 |
+| `3a-3b`     | Moving phase: 3rd best is to pick up the piece on 3a and put it down on 3b |
+| `4-s1`      | A cell used by several of the listed moves is shared and marked s1, s2, ...; the move's other cell then carries just the rank. Here: pick up from 4, put down on s1 |
+| `s3-2`      | Pick up from the shared cell s3, put down on 2                          |
+| `4[s3-s1]`  | 4th best: pick up from s3, put down on s1 (both cells shared)           |
+
+Scores in the table follow the same rule as the bar whoever is to move: above 0 means
+red is ahead, below 0 black. So red's best move is the one with the highest score and
+black's best move the one with the lowest; either way the best move is listed first,
+and its score is the one shown on the bar.
+
+The **Look ahead** buttons in the panel set how long the computer may think about
+each position. More time lets it look more turns ahead:
+
+| Setting   | Thinks for       |
+| --------- | ---------------- |
+| Low       | up to 3 seconds  |
+| Medium    | up to 15 seconds |
+| High      | up to 1 minute   |
+| Very high | up to 2 minutes  |
+
+The table and the labels update while it thinks, and it stops early if it finds a
+forced win. Raising the setting makes it think again about the position on screen;
+lowering it keeps what it already worked out. Each extra turn of look-ahead costs
+several times more thinking, so the higher settings add a turn or two, not many.
+
+The labels disappear while you have a piece picked up. Ranking several moves costs
+time, so in the moving phase the computer looks fewer turns ahead here than it does
+when choosing a single move.
+
+### Play from here
+
+**Play from here** starts a real game from the position on screen: from a move of the
+saved game or from a line you tried in explore mode. If the saved game was against the
+computer, the new game is too. It replaces any game you were playing, after asking if
+that game has unsaved moves.
 
 ## The computer player
 
