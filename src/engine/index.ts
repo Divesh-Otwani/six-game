@@ -4,8 +4,8 @@
 import type { GameState, Move } from '../game.ts';
 import { EngineBoard } from './board.ts';
 import { MATE, MATE_BOUND, Searcher } from './search.ts';
-import type { SearchLimits, SearchResult } from './search.ts';
-import { trainedWeights } from './trained.ts';
+import type { SearchResult } from './search.ts';
+import { classicWeights, trainedWeights } from './trained.ts';
 
 export interface EngineLimits {
   /** Thinking time in milliseconds. */
@@ -14,6 +14,14 @@ export interface EngineLimits {
   maxDepth?: number;
   /** How many of the best next moves to report, each with its own score (default 1). */
   lines?: number;
+  /** Look for forced wins before the usual search, as analysis does (see forcing.ts). */
+  forcing?: boolean;
+  /** The weights that score positions: trained (the default) or classic, as Easy and Medium use. */
+  weights?: 'trained' | 'classic';
+  /** The search: modern (the default) or classic, as Easy and Medium use (see search.ts). */
+  search?: 'modern' | 'classic';
+  /** Search only a share of the first moves, for one of several threads (see parallel.ts). */
+  share?: { part: number; parts: number };
 }
 
 /** One of the best next moves, with the score of the position after it. */
@@ -47,14 +55,30 @@ export interface EngineInfo {
 
 export const SCORE_LIMIT = 9999;
 
-let searcher: Searcher | null = null;
+/** One searcher for each kind asked for, kept between requests so that it remembers positions. */
+const searchers = new Map<string, Searcher>();
+
+/** The searcher with the weights and search `limits` ask for. */
+export function searcherFor(limits: EngineLimits): Searcher {
+  const weights = limits.weights ?? 'trained';
+  const search = limits.search ?? 'modern';
+  const kind = `${weights} ${search}`;
+  let searcher = searchers.get(kind);
+  if (!searcher) {
+    searcher = new Searcher(weights === 'classic' ? classicWeights : trainedWeights, {
+      classic: search === 'classic',
+    });
+    searchers.set(kind, searcher);
+  }
+  return searcher;
+}
 
 export function think(
   state: GameState,
   limits: EngineLimits,
   onInfo?: (info: EngineInfo) => void,
 ): EngineInfo {
-  searcher ??= new Searcher(trainedWeights);
+  const searcher = searcherFor(limits);
   const board = EngineBoard.fromState(state);
   const redSign = state.turn === 'red' ? 1 : -1;
 
@@ -74,12 +98,7 @@ export function think(
     done,
   });
 
-  const searchLimits: SearchLimits = {
-    timeMs: limits.timeMs,
-    maxDepth: limits.maxDepth,
-    lines: limits.lines,
-  };
-  const result = searcher.search(board, searchLimits, onInfo && ((r) => onInfo(describe(r, false))));
+  const result = searcher.search(board, limits, onInfo && ((r) => onInfo(describe(r, false))));
   const info = describe(result, true);
   onInfo?.(info);
   return info;

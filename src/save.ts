@@ -11,8 +11,10 @@ export const SAVE_VERSION = 1;
 
 type Status = 'in-progress' | 'red-won' | 'black-won' | 'draw';
 
-export type Level = 'easy' | 'medium' | 'hard';
-const LEVELS: readonly unknown[] = ['easy', 'medium', 'hard'];
+/** The computer's levels, easiest first. */
+const LEVELS = ['easy', 'medium', 'hard'] as const;
+export type Level = (typeof LEVELS)[number];
+export const isLevel = (value: unknown): value is Level => (LEVELS as readonly unknown[]).includes(value);
 
 /** Set when one side of the game is played by the computer. */
 export interface ComputerOpponent {
@@ -87,7 +89,7 @@ function parseComputer(value: unknown): ComputerOpponent | null {
   if (
     !isObject(value) ||
     (value.plays !== 'red' && value.plays !== 'black') ||
-    !LEVELS.includes(value.level)
+    !isLevel(value.level)
   ) {
     throw new Error('"computer" must give the colour it plays and a level.');
   }

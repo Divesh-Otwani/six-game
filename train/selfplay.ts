@@ -3,15 +3,20 @@
 
 import { DRAW, EngineBoard, LOSS, MAX_MOVES, NONE, WIN } from '../src/engine/board.ts';
 import { MATE_BOUND, Searcher } from '../src/engine/search.ts';
-import { extractFeatures } from '../src/engine/weights.ts';
+import type { SearchResult } from '../src/engine/search.ts';
+import { FEATURE_COUNT, extractFeatures } from '../src/engine/weights.ts';
 
-/** Numbers stored per recorded position: 34 feature counts, phase, result, search score. */
-export const ROW = 37;
-export const ROW_PHASE = 34;
+/**
+ * Numbers stored per recorded position: the feature counts (all but the constant term,
+ * which is always 1), the phase, the result and the search's score.
+ */
+const COUNTS = FEATURE_COUNT - 1;
+export const ROW = COUNTS + 3;
+export const ROW_PHASE = COUNTS;
 /** 0 = the player to move lost, 1 = draw, 2 = won. */
-export const ROW_RESULT = 35;
+export const ROW_RESULT = COUNTS + 1;
 /** The search's estimate of the player to move's winning chance, times 10000. */
-export const ROW_SCORE = 36;
+export const ROW_SCORE = COUNTS + 2;
 
 export interface PlayOptions {
   /** How many turns ahead to search while pieces are being placed, and while moving. */
@@ -25,6 +30,8 @@ export interface PlayOptions {
   temperature: number;
   /** A game still going after this many moves of the moving phase is called a draw. */
   maxMovingTurns: number;
+  /** In match games: think for this long a move instead of a set number of turns ahead. */
+  timeMs?: number;
 }
 
 export const DEFAULT_PLAY: PlayOptions = {
@@ -68,7 +75,7 @@ export const emptyStats = (): GameStats => ({
 
 const moveBuf = new Float64Array(MAX_MOVES);
 const gainBuf = new Int8Array(MAX_MOVES);
-const features = new Int16Array(35);
+const features = new Int16Array(FEATURE_COUNT);
 
 function randomMove(board: EngineBoard, rand: () => number): number {
   const n = board.genMoves(moveBuf, gainBuf);
@@ -82,6 +89,33 @@ const depthFor = (board: EngineBoard, options: PlayOptions): number =>
 function winnerAfterMove(board: EngineBoard, outcome: number): number {
   const mover = 1 - board.stm;
   return outcome === WIN ? mover : outcome === LOSS ? 1 - mover : -1;
+}
+
+/**
+ * After a search with `scoreMargin` set: one of the moves within `options.margin` of the
+ * best, chosen at random and favouring the best, so that games differ from each other.
+ */
+export function pickNearBest(
+  searcher: Searcher,
+  result: SearchResult,
+  rand: () => number,
+  options: PlayOptions,
+): number {
+  if (result.score >= MATE_BOUND || searcher.rootCount <= 1) return result.best;
+  const floor = result.score - options.margin;
+  let total = 0;
+  for (let i = 0; i < searcher.rootCount; i++) {
+    const score = searcher.rootScores[i];
+    if (score > floor) total += Math.exp((score - result.score) / options.temperature);
+  }
+  let pick = rand() * total;
+  for (let i = 0; i < searcher.rootCount; i++) {
+    const score = searcher.rootScores[i];
+    if (score <= floor) continue;
+    pick -= Math.exp((score - result.score) / options.temperature);
+    if (pick <= 0) return searcher.rootMoves[i];
+  }
+  return result.best;
 }
 
 /**
@@ -119,31 +153,12 @@ export function playTrainingGame(
       // while placing, the search settles anything involving an immediate threat itself.
       if (!placing || board.threatCells[0] + board.threatCells[1] === 0) {
         extractFeatures(board, features);
-        for (let i = 0; i < 34; i++) rows.push(features[i]);
+        for (let i = 0; i < COUNTS; i++) rows.push(features[i]);
         const clamped = Math.max(-2000, Math.min(2000, result.score));
         rows.push(placing ? 0 : 1, 1, Math.round(10000 / (1 + Math.exp(-clamped / 100))));
         movers.push(board.stm);
       }
-      move = result.best;
-      if (result.score < MATE_BOUND && searcher.rootCount > 1) {
-        // Choose among the near-best moves, so that games differ from each other.
-        const floor = result.score - options.margin;
-        let total = 0;
-        for (let i = 0; i < searcher.rootCount; i++) {
-          const score = searcher.rootScores[i];
-          if (score > floor) total += Math.exp((score - result.score) / options.temperature);
-        }
-        let pick = rand() * total;
-        for (let i = 0; i < searcher.rootCount; i++) {
-          const score = searcher.rootScores[i];
-          if (score <= floor) continue;
-          pick -= Math.exp((score - result.score) / options.temperature);
-          if (pick <= 0) {
-            move = searcher.rootMoves[i];
-            break;
-          }
-        }
-      }
+      move = pickNearBest(searcher, result, rand, options);
     }
 
     if (!board.placing) movingTurns++;
@@ -190,7 +205,8 @@ export function playMatchGame(
       move = randomMove(board, rand);
     } else {
       const engine = engines[board.stm === 0 ? first : 1 - first];
-      move = engine.search(board, { maxDepth: depthFor(board, options) }).best;
+      const limits = options.timeMs ? { timeMs: options.timeMs } : { maxDepth: depthFor(board, options) };
+      move = engine.search(board, limits).best;
     }
     if (!board.placing) movingTurns++;
     board.make(move);

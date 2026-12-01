@@ -3,8 +3,6 @@
 
 import { EngineBoard } from './board.ts';
 
-export const FEATURE_COUNT = 35;
-
 const SHAPES = ['line', 'triangle', 'circle'];
 
 /** What each feature counts, in order. Stored in the weights file so it can be read by eye. */
@@ -18,8 +16,19 @@ export const FEATURE_NAMES: readonly string[] = [
   'cells where they would complete a shape (up to 3)',
   'my pieces on the board (moving phase)',
   'their pieces on the board (moving phase)',
+  // How the board hangs together: see EngineBoard.structure.
+  'my pieces that hold the board together',
+  'their pieces that hold the board together',
+  'most of their pieces I could cut off in one move',
+  'most of my pieces they could cut off in one move',
+  // The constant term, which train/fit.ts expects last.
   'having the move',
 ];
+export const FEATURE_COUNT = FEATURE_NAMES.length;
+
+/** Where the four board-structure features start, and the constant term. */
+const STRUCTURE = 34;
+const CONSTANT = FEATURE_COUNT - 1;
 
 /** The trained data, as stored in trained/weights.json. Scores are in hundredths. */
 export interface WeightsFile {
@@ -46,6 +55,9 @@ export interface Weights {
 export function startingWeights(): WeightsFile {
   const open = (values: number[], sign: number) =>
     SHAPES.flatMap(() => values.map((value) => sign * value));
+  // Then the threat cells and piece counts; the board-structure features are left for
+  // training to weigh; and the constant.
+  const structure = [0, 0, 0, 0];
   return {
     format: 'six-engine-weights',
     version: 1,
@@ -54,25 +66,57 @@ export function startingWeights(): WeightsFile {
     games: 0,
     positions: 0,
     features: FEATURE_NAMES,
-    placement: [...open([2, 8, 25, 80, 300], 1), ...open([2, 7, 22, 70, 300], -1), 300, -300, 0, 0, 10],
-    movement: [...open([1, 5, 15, 45, 120], 1), ...open([1, 5, 15, 45, 120], -1), 250, -120, 25, -25, 10],
+    placement: [
+      ...open([2, 8, 25, 80, 300], 1),
+      ...open([2, 7, 22, 70, 300], -1),
+      ...[300, -300, 0, 0],
+      ...structure,
+      10,
+    ],
+    movement: [
+      ...open([1, 5, 15, 45, 120], 1),
+      ...open([1, 5, 15, 45, 120], -1),
+      ...[250, -120, 25, -25],
+      ...structure,
+      10,
+    ],
+  };
+}
+
+/**
+ * The file's weights laid out for the current features. Weights are matched to features
+ * by name, so a file saved before a feature was added still loads, with 0 for it.
+ */
+export function withCurrentFeatures(file: WeightsFile): WeightsFile {
+  if (file.format !== 'six-engine-weights' || file.version !== 1) {
+    throw new Error('Unrecognised engine weights file.');
+  }
+  const layOut = (list: number[]): number[] => {
+    if (list.length !== file.features.length || !list.every(Number.isFinite)) {
+      throw new Error('Engine weights must give one number for each feature.');
+    }
+    return FEATURE_NAMES.map((name) => {
+      const at = file.features.indexOf(name);
+      return at < 0 ? 0 : list[at];
+    });
+  };
+  return {
+    ...file,
+    features: FEATURE_NAMES,
+    placement: layOut(file.placement),
+    movement: layOut(file.movement),
   };
 }
 
 export function toWeights(file: WeightsFile): Weights {
-  if (file.format !== 'six-engine-weights' || file.version !== 1) {
-    throw new Error('Unrecognised engine weights file.');
-  }
-  for (const list of [file.placement, file.movement]) {
-    if (list.length !== FEATURE_COUNT || !list.every(Number.isFinite)) {
-      throw new Error(`Engine weights must hold ${FEATURE_COUNT} numbers per phase.`);
-    }
-  }
+  const current = withCurrentFeatures(file);
   return {
-    placement: Int32Array.from(file.placement, Math.round),
-    movement: Int32Array.from(file.movement, Math.round),
+    placement: Int32Array.from(current.placement, Math.round),
+    movement: Int32Array.from(current.movement, Math.round),
   };
 }
+
+const structure = new Int32Array(4);
 
 /** Fills `out` with the feature counts of the position, for the player about to move. */
 export function extractFeatures(board: EngineBoard, out: Int16Array | number[]): void {
@@ -90,7 +134,9 @@ export function extractFeatures(board: EngineBoard, out: Int16Array | number[]):
   const moving = !board.placing;
   out[32] = moving ? board.count[me] : 0;
   out[33] = moving ? board.count[1 - me] : 0;
-  out[34] = 1;
+  board.structure(structure);
+  for (let k = 0; k < 4; k++) out[STRUCTURE + k] = structure[k];
+  out[CONSTANT] = 1;
 }
 
 /** The score of the position for the player about to move, in hundredths. */
@@ -99,7 +145,7 @@ export function evaluate(board: EngineBoard, weights: Weights): number {
   const hist = board.hist;
   const moving = !board.placing;
   const w = moving ? weights.movement : weights.placement;
-  let score = w[34];
+  let score = w[CONSTANT];
   let i = 0;
   for (let side = 0; side < 2; side++) {
     const base = (side === 0 ? me : 1 - me) * 21;
@@ -110,5 +156,10 @@ export function evaluate(board: EngineBoard, weights: Weights): number {
   score += w[30] * Math.min(board.threatCells[me], 3);
   score += w[31] * Math.min(board.threatCells[1 - me], 3);
   if (moving) score += w[32] * board.count[me] + w[33] * board.count[1 - me];
+  // Working out the board's structure takes time, so it is skipped when it would not count.
+  if (w[STRUCTURE] | w[STRUCTURE + 1] | w[STRUCTURE + 2] | w[STRUCTURE + 3]) {
+    board.structure(structure);
+    for (let k = 0; k < 4; k++) score += w[STRUCTURE + k] * structure[k];
+  }
   return score;
 }

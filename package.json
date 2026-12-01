@@ -9,7 +9,9 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test \"test/**/*.test.ts\"",
     "train": "node train/train.ts",
-    "match": "node train/match.ts"
+    "match": "node train/match.ts",
+    "compare": "node train/compare.ts",
+    "duel": "node train/duel.ts"
   },
   "engines": {
     "node": ">=22.18"

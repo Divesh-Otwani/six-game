@@ -84,8 +84,15 @@ const HASH_HI = randomInts(CELLS * 2, 0xb0a4d);
 const OWN_GAIN = [1, 3, 12, 60, 600, 100000];
 const BLOCK_GAIN = [0, 1, 8, 40, 300, 50000];
 
-const isNeighborOffset = (d: number): boolean =>
-  d === 1 || d === -1 || d === SIZE || d === -SIZE || d === SIZE - 1 || d === 1 - SIZE;
+/** Whether two cells are next to each other. */
+export function adjacent(a: number, b: number): boolean {
+  const d = a - b;
+  return d === 1 || d === -1 || d === SIZE || d === -SIZE || d === SIZE - 1 || d === 1 - SIZE;
+}
+
+/** Where a move puts its piece: the cell of a placement, or the destination of a move. */
+export const destinationOf = (move: number): number =>
+  move < CELLS ? move : Math.floor(move / CELLS) % CELLS;
 
 export class EngineBoard {
   /** 0 empty, 1 red, 2 black. Players are 0 (red) and 1 (black) everywhere else. */
@@ -111,8 +118,6 @@ export class EngineBoard {
   readonly reserve = new Int32Array(2);
   /** Side to move. */
   stm = 0;
-  /** Moves played since the start of the game. */
-  moveNumber = 0;
   hashLo = 0;
   hashHi = 0;
 
@@ -128,6 +133,22 @@ export class EngineBoard {
   /** groupMix[g * 2 + player]: pieces of each player in group g. */
   private readonly groupMix = new Int32Array(8);
   private readonly groupOf = new Uint8Array(CELLS);
+  /** Scratch space for the moves of a single piece. */
+  private readonly spareMoves = new Float64Array(MAX_MOVES);
+  private readonly spareGains = new Int8Array(MAX_MOVES);
+
+  // For `structure`: a depth-first search over the pieces. Per piece: when the search
+  // reached it, the earliest piece reachable from below it, and the pieces of each player
+  // at or below it. Per step of the current path: the piece, the next neighbour to look at,
+  // and the groups (pieces of each player) that picking it up would separate, with room
+  // for the rest of the board as well.
+  private readonly reached = new Int32Array(CELLS);
+  private readonly lowest = new Int32Array(CELLS);
+  private readonly below = new Int32Array(CELLS * 2);
+  private readonly path = new Int16Array(64);
+  private readonly nextNeighbor = new Int8Array(64);
+  private readonly parts = new Int32Array(64 * 16);
+  private readonly partCount = new Int8Array(64);
 
   private readonly history = new Float64Array(STACK);
   private readonly capturedFrom = new Int32Array(STACK);
@@ -159,7 +180,6 @@ export class EngineBoard {
     board.reserve[0] = state.reserve.red;
     board.reserve[1] = state.reserve.black;
     board.stm = state.turn === 'red' ? 0 : 1;
-    board.moveNumber = state.moves.length;
     return board;
   }
 
@@ -173,7 +193,6 @@ export class EngineBoard {
     this.count.fill(0);
     this.reserve[0] = this.reserve[1] = 21;
     this.stm = 0;
-    this.moveNumber = 0;
     this.hashLo = this.hashHi = 0;
     this.offsetQ = this.offsetR = SIZE / 2;
     this.sp = this.capturedTop = 0;
@@ -308,16 +327,143 @@ export class EngineBoard {
   // to keep when the largest groups tie.
 
   /**
+   * Whether picking up the piece on `cell` can never split the board, because its
+   * occupied neighbours form one unbroken run and so stay connected without it.
+   */
+  liftsCleanly(cell: number): boolean {
+    let mask = 0;
+    for (let i = 0; i < 6; i++) if (this.cells[cell + NEIGHBORS[i]] !== 0) mask |= 1 << i;
+    return RUNS[mask] <= 1;
+  }
+
+  /** Whether picking up the piece on `cell` splits the board into separate groups. */
+  splits(cell: number): boolean {
+    return this.splitGroups(cell) > 1;
+  }
+
+  /**
+   * How the board hangs together, from the side to move's point of view. Fills `out` with:
+   *  0, 1: my and their pieces whose pick-up would split the board;
+   *  2, 3: the most of the other player's pieces that I, or they, could cut off by picking
+   *        up one such piece, less the player's own pieces cut off with them (at least 0).
+   * One depth-first search finds them all (Hopcroft and Tarjan's method for cut vertices),
+   * instead of trying each piece in turn.
+   */
+  structure(out: Int32Array | number[]): void {
+    const cells = this.cells;
+    const seen = this.seen;
+    const reached = this.reached;
+    const lowest = this.lowest;
+    const below = this.below;
+    const path = this.path;
+    const parts = this.parts;
+    let cuts0 = 0;
+    let cuts1 = 0;
+    let gain0 = 0;
+    let gain1 = 0;
+    if (this.count[0] + this.count[1] >= 3) {
+      const stamp = this.nextStamp();
+      let time = 0;
+      // A real board is one connected group, but one set up by hand may be several.
+      for (let slot = 0; slot < 2 * LIST_SLOTS; slot++) {
+        const start = this.list[slot];
+        if (slot % LIST_SLOTS >= this.count[slot < LIST_SLOTS ? 0 : 1] || seen[start] === stamp) continue;
+        let top = 0;
+        for (let cell = start; ; ) {
+          // Step onto `cell`.
+          seen[cell] = stamp;
+          reached[cell] = lowest[cell] = time++;
+          below[cell * 2] = cells[cell] === 1 ? 1 : 0;
+          below[cell * 2 + 1] = cells[cell] === 2 ? 1 : 0;
+          path[top] = cell;
+          this.nextNeighbor[top] = 0;
+          this.partCount[top++] = 0;
+          cell = -1;
+          while (top > 0 && cell < 0) {
+            const step = top - 1;
+            const piece = path[step];
+            if (this.nextNeighbor[step] < 6) {
+              const next = piece + NEIGHBORS[this.nextNeighbor[step]++];
+              if (cells[next] === 0) continue;
+              if (seen[next] !== stamp) {
+                cell = next;
+              } else if (reached[next] < lowest[piece]) {
+                lowest[piece] = reached[next];
+              }
+              continue;
+            }
+            // Everything below `piece` has been searched.
+            top--;
+            const owner = cells[piece] - 1;
+            const others0 = this.count[0] - (owner === 0 ? 1 : 0);
+            const others1 = this.count[1] - (owner === 1 ? 1 : 0);
+            let count = this.partCount[step];
+            if (step > 0 && count > 0) {
+              // The rest of the board, above it, is one more group.
+              let rest0 = others0;
+              let rest1 = others1;
+              for (let g = 0; g < count; g++) {
+                rest0 -= parts[step * 16 + g * 2];
+                rest1 -= parts[step * 16 + g * 2 + 1];
+              }
+              parts[step * 16 + count * 2] = rest0;
+              parts[step * 16 + count * 2 + 1] = rest1;
+              count++;
+            }
+            if (count >= 2) {
+              // The player picking it up keeps the largest group, the best one on a tie.
+              let largest = 0;
+              for (let g = 0; g < count; g++) {
+                largest = Math.max(largest, parts[step * 16 + g * 2] + parts[step * 16 + g * 2 + 1]);
+              }
+              let best = 0;
+              for (let g = 0; g < count; g++) {
+                const kept0 = parts[step * 16 + g * 2];
+                const kept1 = parts[step * 16 + g * 2 + 1];
+                if (kept0 + kept1 !== largest) continue;
+                const lost0 = others0 - kept0;
+                const lost1 = others1 - kept1;
+                best = Math.max(best, owner === 0 ? lost1 - lost0 : lost0 - lost1);
+              }
+              if (owner === 0) {
+                cuts0++;
+                gain0 = Math.max(gain0, best);
+              } else {
+                cuts1++;
+                gain1 = Math.max(gain1, best);
+              }
+            }
+            if (step > 0) {
+              const parent = path[step - 1];
+              lowest[parent] = Math.min(lowest[parent], lowest[piece]);
+              below[parent * 2] += below[piece * 2];
+              below[parent * 2 + 1] += below[piece * 2 + 1];
+              // Nothing below `piece` reaches above its parent: the parent holds it on.
+              if (lowest[piece] >= reached[parent]) {
+                const g = this.partCount[step - 1]++;
+                parts[(step - 1) * 16 + g * 2] = below[piece * 2];
+                parts[(step - 1) * 16 + g * 2 + 1] = below[piece * 2 + 1];
+              }
+            }
+          }
+          if (cell < 0) break;
+        }
+      }
+    }
+    const me = this.stm;
+    out[0] = me === 0 ? cuts0 : cuts1;
+    out[1] = me === 0 ? cuts1 : cuts0;
+    out[2] = me === 0 ? gain0 : gain1;
+    out[3] = me === 0 ? gain1 : gain0;
+  }
+
+  /**
    * Finds the groups the board falls into when the piece on `from` is picked up
    * (whether or not it has been removed yet). Returns the number of groups.
    */
   private splitGroups(from: number): number {
+    if (this.liftsCleanly(from)) return 1;
     const cells = this.cells;
-    let mask = 0;
-    for (let i = 0; i < 6; i++) if (cells[from + NEIGHBORS[i]] !== 0) mask |= 1 << i;
-    // Neighbours in one unbroken run stay connected to each other without this piece.
-    if (RUNS[mask] <= 1) return 1;
-
     const seen = this.seen;
     const stamp = this.nextStamp();
     const queue = this.groupCells;
@@ -393,7 +539,6 @@ export class EngineBoard {
       this.add(rest % CELLS, player);
     }
     this.stm = 1 - player;
-    this.moveNumber++;
   }
 
   unmake(): void {
@@ -401,7 +546,6 @@ export class EngineBoard {
     const move = this.history[frame];
     const player = 1 - this.stm;
     this.stm = player;
-    this.moveNumber--;
     if (move < CELLS) {
       this.remove(move, player);
       this.reserve[player]++;
@@ -452,6 +596,62 @@ export class EngineBoard {
     return n;
   }
 
+  /** A move that wins at once for the side to move, or -1 if there is none. */
+  winningMove(): number {
+    return this.winningMoves(1)[0] ?? -1;
+  }
+
+  /**
+   * Up to `limit` moves that win at once for the side to move. Only a move that completes
+   * a shape, or picks up a piece that splits the board and so removes pieces, can win, so
+   * only those are tried. What a pick-up removes does not depend on where the piece goes,
+   * so of the moves that win by removing pieces, only one per choice of group is listed.
+   */
+  winningMoves(limit = Infinity): number[] {
+    const me = this.stm;
+    const wins: number[] = [];
+    if (this.placing && (this.reserve[me] === 0 || this.threatCells[me] === 0)) return wins;
+    const size = this.collectFrontier();
+    const targets: number[] = [];
+    for (let i = 0; i < size; i++) {
+      const cell = this.frontier[i];
+      if (SAFE[cell] && this.threatAt[me * CELLS + cell] > 0) targets.push(cell);
+    }
+    if (this.placing) return targets.slice(0, limit);
+
+    // Trying a move reorders the list of pieces, so go through a copy.
+    const pieces = this.list.slice(me * LIST_SLOTS, me * LIST_SLOTS + this.count[me]);
+    for (const from of pieces) {
+      if (wins.length === limit) break;
+      if (this.splits(from)) {
+        const n = this.pieceMoves(from, size, this.spareMoves, this.spareGains, 0);
+        let kept = -1;
+        for (let i = 0; i < n && wins.length < limit; i++) {
+          const move = this.spareMoves[i];
+          const keep = Math.floor(move / (CELLS * CELLS));
+          if (keep === kept && !targets.includes(destinationOf(move))) continue;
+          kept = keep;
+          if (this.wins(move)) wins.push(move);
+        }
+        continue;
+      }
+      for (const to of targets) {
+        if (wins.length === limit) break;
+        // A spot that touched only the piece being moved no longer touches the board.
+        if (this.adj[to] === 1 && adjacent(to, from)) continue;
+        if (this.wins(from + to * CELLS)) wins.push(from + to * CELLS);
+      }
+    }
+    return wins;
+  }
+
+  private wins(move: number): boolean {
+    this.make(move);
+    const won = this.outcome() === WIN;
+    this.unmake();
+    return won;
+  }
+
   /** The cell where `player` would complete a shape (there must be one). */
   findThreatCell(player: number): number {
     const n = this.collectFrontier();
@@ -460,6 +660,19 @@ export class EngineBoard {
       if (this.threatAt[base + this.frontier[i]] > 0) return this.frontier[i];
     }
     throw new Error('no threat cell');
+  }
+
+  /** Whether a piece of `player` on the empty cell would make five of a shape the opponent has not blocked. */
+  formsFive(cell: number, player: number): boolean {
+    const cnt = this.cnt;
+    const base = cell * 6;
+    const ownBase = player * WINDOWS;
+    const oppBase = (1 - player) * WINDOWS;
+    for (let j = 0; j < 36; j++) {
+      const window = base + CONTAINING[j];
+      if (cnt[ownBase + window] === 4 && cnt[oppBase + window] === 0) return true;
+    }
+    return false;
   }
 
   /**
@@ -478,8 +691,9 @@ export class EngineBoard {
         return 1;
       }
       const size = this.collectFrontier();
-      // The first player's second piece may not touch their first.
-      const restricted = this.moveNumber === 2;
+      // The first player's second piece may not touch their first. (While placing,
+      // every move adds a piece, so two pieces on the board means it is that move.)
+      const restricted = this.count[0] + this.count[1] === 2;
       for (let i = 0; i < size; i++) {
         const cell = this.frontier[i];
         if (!SAFE[cell]) continue;
@@ -496,44 +710,53 @@ export class EngineBoard {
 
     const size = this.collectFrontier();
     const base = me * LIST_SLOTS;
-    for (let s = 0; s < this.count[me]; s++) {
-      const from = this.list[base + s];
-      const groups = this.splitGroups(from);
-      if (groups === 1) {
-        for (let i = 0; i < size && n < MAX_MOVES; i++) {
-          const cell = this.frontier[i];
-          if (!SAFE[cell]) continue;
-          // A spot that touched only the piece being moved no longer touches the board.
-          if (this.adj[cell] === 1 && isNeighborOffset(cell - from)) continue;
-          out[n] = from + cell * CELLS;
-          gain[n++] = 0;
-        }
-        continue;
-      }
+    for (let s = 0; s < this.count[me]; s++) n = this.pieceMoves(this.list[base + s], size, out, gain, n);
+    return n;
+  }
 
-      const max = this.largestGroupSize(groups);
-      let ties = 0;
-      let total = 0;
-      for (let g = 0; g < groups; g++) {
-        if (this.groupEnd[g] - this.groupStart[g] === max) ties++;
-        total += this.groupMix[g * 2 + 1 - me] - this.groupMix[g * 2 + me];
+  /**
+   * In the moving phase: writes the moves of the side to move's piece on `from` into
+   * `out` from index `n`, given the `size` cells of the frontier, and returns the new
+   * number of moves.
+   */
+  private pieceMoves(from: number, size: number, out: Float64Array, gain: Int8Array, n: number): number {
+    const cells = this.cells;
+    const me = this.stm;
+    const groups = this.splitGroups(from);
+    if (groups === 1) {
+      for (let i = 0; i < size && n < MAX_MOVES; i++) {
+        const cell = this.frontier[i];
+        if (!SAFE[cell]) continue;
+        // A spot that touched only the piece being moved no longer touches the board.
+        if (this.adj[cell] === 1 && adjacent(cell, from)) continue;
+        out[n] = from + cell * CELLS;
+        gain[n++] = 0;
       }
-      for (let g = 0; g < groups; g++) {
-        if (this.groupEnd[g] - this.groupStart[g] !== max) continue;
-        const keep = ties > 1 ? this.groupCells[this.groupStart[g]] + 1 : 0;
-        const removed = total - (this.groupMix[g * 2 + 1 - me] - this.groupMix[g * 2 + me]);
-        const seen = this.seen;
-        const stamp = this.nextStamp();
-        for (let i = this.groupStart[g]; i < this.groupEnd[g]; i++) {
-          const cell = this.groupCells[i];
-          for (let k = 0; k < 6; k++) {
-            const next = cell + NEIGHBORS[k];
-            if (cells[next] !== 0 || seen[next] === stamp) continue;
-            seen[next] = stamp;
-            if (!SAFE[next] || n >= MAX_MOVES) continue;
-            out[n] = from + next * CELLS + keep * CELLS * CELLS;
-            gain[n++] = removed;
-          }
+      return n;
+    }
+
+    const max = this.largestGroupSize(groups);
+    let ties = 0;
+    let total = 0;
+    for (let g = 0; g < groups; g++) {
+      if (this.groupEnd[g] - this.groupStart[g] === max) ties++;
+      total += this.groupMix[g * 2 + 1 - me] - this.groupMix[g * 2 + me];
+    }
+    for (let g = 0; g < groups; g++) {
+      if (this.groupEnd[g] - this.groupStart[g] !== max) continue;
+      const keep = ties > 1 ? this.groupCells[this.groupStart[g]] + 1 : 0;
+      const removed = total - (this.groupMix[g * 2 + 1 - me] - this.groupMix[g * 2 + me]);
+      const seen = this.seen;
+      const stamp = this.nextStamp();
+      for (let i = this.groupStart[g]; i < this.groupEnd[g]; i++) {
+        const cell = this.groupCells[i];
+        for (let k = 0; k < 6; k++) {
+          const next = cell + NEIGHBORS[k];
+          if (cells[next] !== 0 || seen[next] === stamp) continue;
+          seen[next] = stamp;
+          if (!SAFE[next] || n >= MAX_MOVES) continue;
+          out[n] = from + next * CELLS + keep * CELLS * CELLS;
+          gain[n++] = removed;
         }
       }
     }

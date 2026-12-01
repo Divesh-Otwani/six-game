@@ -19,8 +19,9 @@ import type { EngineInfo, EngineLimits, EngineLine } from './engine/index.ts';
 import { labelMoves } from './hints.ts';
 import type { MoveLabels } from './hints.ts';
 import { PanZoom } from './panzoom.ts';
-import { parseSave, saveFileName, serializeGame } from './save.ts';
-import type { ComputerOpponent, Level, SavedGame } from './save.ts';
+import { LEVEL_LIMITS } from './levels.ts';
+import { isLevel, parseSave, saveFileName, serializeGame } from './save.ts';
+import type { ComputerOpponent, SavedGame } from './save.ts';
 
 const HEX_SIZE = 32;
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -32,15 +33,10 @@ const NAMES: Record<Player, string> = { red: 'Red', black: 'Black' };
 const MAX_SAVE_BYTES = 1_000_000;
 const SHOW_SPOTS_KEY = 'six.showSpots';
 
-/** How long and how far ahead the computer thinks at each level. */
-const LEVEL_LIMITS: Record<Level, EngineLimits> = {
-  easy: { maxDepth: 1 },
-  medium: { maxDepth: 3, timeMs: 2000 },
-  hard: { timeMs: 3000 },
-};
 /** The computer never answers faster than this, so its moves can be followed. */
 const MIN_THINKING_MS = 600;
-const ANALYSIS_LIMITS: EngineLimits = { timeMs: 2000 };
+/** Analysis also looks for forced wins, which makes its "M" scores quick to find. */
+const ANALYSIS_LIMITS: EngineLimits = { timeMs: 2000, forcing: true };
 /** How many of the best next moves the engine ranks in explore mode. */
 const SUGGESTED_MOVES = 4;
 /** The choices for how long the engine may think about those moves. */
@@ -48,7 +44,6 @@ const EFFORTS = [
   { name: 'Low', timeMs: 3_000, limit: 'up to 3 seconds' },
   { name: 'Medium', timeMs: 15_000, limit: 'up to 15 seconds' },
   { name: 'High', timeMs: 60_000, limit: 'up to 1 minute' },
-  { name: 'Very high', timeMs: 120_000, limit: 'up to 2 minutes' },
 ];
 
 /** A piece picked up during the movement phase that has not been put down yet. */
@@ -343,7 +338,7 @@ function scorePosition(): void {
     return;
   }
   const limits = explore
-    ? { timeMs: EFFORTS[effort].timeMs, lines: SUGGESTED_MOVES }
+    ? { ...ANALYSIS_LIMITS, timeMs: EFFORTS[effort].timeMs, lines: SUGGESTED_MOVES }
     : ANALYSIS_LIMITS;
   if (explore) explore.efforts[slot] = effort;
   // An earlier report stays on screen, marked unfinished, until the new search has
@@ -708,7 +703,9 @@ function renderMovesPanel(): void {
       return row;
     }),
   );
+  const winner = info?.mate ? NAMES[info.mate > 0 ? 'red' : 'black'] : null;
   if (state.result) movesNote.textContent = 'The game is over.';
+  else if (info?.done && winner) movesNote.textContent = `${winner} can force a win.`;
   else if (info?.done) movesNote.textContent = `Looked ${turns(info.depth)} ahead.`;
   else {
     const soFar = suggested && info ? ` ${turns(info.depth)} ahead so far,` : '';
@@ -935,7 +932,7 @@ async function newComputerGame(): Promise<void> {
   const level = form.get('level');
   const opponent: ComputerOpponent = {
     plays: otherPlayer(you),
-    level: level === 'easy' || level === 'hard' ? level : 'medium',
+    level: isLevel(level) ? level : 'medium',
   };
   startGame(createGame(form.get('first') === 'computer' ? opponent.plays : you), opponent);
 }

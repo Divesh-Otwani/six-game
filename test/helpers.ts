@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import { analyzeLift, applyMove, createGame, destinationTargets, placementTargets } from '../src/game.ts';
-import type { GameState, Move } from '../src/game.ts';
+import type { GameState, Move, Player } from '../src/game.ts';
 import { parseHexKey } from '../src/hex.ts';
+
+export type Cell = [q: number, r: number];
+
+/** A position with the given pieces on the board and `reserve` pieces each still to place. */
+export function position(red: Cell[], black: Cell[], turn: Player, reserve = 10): GameState {
+  const board = new Map<string, Player>();
+  for (const [q, r] of red) board.set(`${q},${r}`, 'red');
+  for (const [q, r] of black) board.set(`${q},${r}`, 'black');
+  return { firstPlayer: 'red', board, reserve: { red: reserve, black: reserve }, turn, moves: [], result: null };
+}
 
 /** Plays all 42 placements, always choosing a move that does not win. */
 export function playOutPlacement(): GameState {

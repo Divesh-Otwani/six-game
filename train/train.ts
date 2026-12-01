@@ -11,13 +11,13 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { Worker } from 'node:worker_threads';
-import { FEATURE_NAMES, startingWeights, toWeights } from '../src/engine/weights.ts';
+import { FEATURE_NAMES, startingWeights, withCurrentFeatures } from '../src/engine/weights.ts';
 import type { WeightsFile } from '../src/engine/weights.ts';
 import { fitPhase } from './fit.ts';
+import { Pool } from './pool.ts';
 import { DEFAULT_PLAY, ROW, emptyStats } from './selfplay.ts';
 import type { GameStats, PlayOptions } from './selfplay.ts';
-import type { Job, JobResult } from './worker.ts';
+import type { JobResult } from './worker.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const stateDir = `${root}training`;
@@ -95,49 +95,6 @@ function readSettings(): Settings {
   return settings;
 }
 
-/** Runs jobs on a fixed set of worker threads. */
-class Pool {
-  private readonly idle: Worker[] = [];
-  private readonly waiting: { job: Job; done: (result: JobResult) => void }[] = [];
-  private readonly all: Worker[] = [];
-
-  constructor(size: number) {
-    for (let i = 0; i < size; i++) {
-      const worker = new Worker(new URL('./worker.ts', import.meta.url));
-      worker.on('error', (error) => {
-        console.error(error);
-        process.exit(1);
-      });
-      this.all.push(worker);
-      this.idle.push(worker);
-    }
-  }
-
-  run(job: Job): Promise<JobResult> {
-    return new Promise((done) => {
-      this.waiting.push({ job, done });
-      this.dispatch();
-    });
-  }
-
-  private dispatch(): void {
-    while (this.idle.length > 0 && this.waiting.length > 0) {
-      const worker = this.idle.pop()!;
-      const { job, done } = this.waiting.shift()!;
-      worker.once('message', (result: JobResult) => {
-        this.idle.push(worker);
-        done(result);
-        this.dispatch();
-      });
-      worker.postMessage(job);
-    }
-  }
-
-  close(): Promise<unknown> {
-    return Promise.all(this.all.map((worker) => worker.terminate()));
-  }
-}
-
 const dataFile = (generation: number): string =>
   `${dataDir}/gen-${String(generation).padStart(6, '0')}.bin`;
 
@@ -146,7 +103,15 @@ function loadState(fresh: boolean): State {
   mkdirSync(dataDir, { recursive: true });
   if (existsSync(statePath)) {
     const state = JSON.parse(readFileSync(statePath, 'utf8')) as State;
-    toWeights(state.best);
+    const changed = state.best.features.join('\n') !== FEATURE_NAMES.join('\n');
+    state.best = withCurrentFeatures(state.best);
+    if (changed) {
+      // Positions recorded before the change lack the new features, so they cannot be used.
+      rmSync(dataDir, { recursive: true, force: true });
+      mkdirSync(dataDir, { recursive: true });
+      console.log('The scoring formula has changed: keeping the trained weights, with 0 for new features,');
+      console.log('and recording positions afresh.\n');
+    }
     return state;
   }
   return { version: 1, generation: 0, games: 0, positions: 0, accepted: 0, best: startingWeights() };

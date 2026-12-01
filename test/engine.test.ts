@@ -4,10 +4,10 @@ import { EngineBoard, DRAW, LOSS, MAX_MOVES, NONE, WIN } from '../src/engine/boa
 import { think } from '../src/engine/index.ts';
 import { analyzeLift, applyMove, createGame, destinationTargets, placementTargets, phaseOf } from '../src/game.ts';
 import type { GameState, Move, Player } from '../src/game.ts';
-import { hexKey } from '../src/hex.ts';
+import { hexKey, neighborsOf, parseHexKey } from '../src/hex.ts';
 import type { Hex } from '../src/hex.ts';
-
-type Cell = [q: number, r: number];
+import { position } from './helpers.ts';
+import type { Cell } from './helpers.ts';
 
 function random(seed: number): () => number {
   let state = seed;
@@ -59,7 +59,7 @@ const snapshot = (board: EngineBoard) => ({
   threatCells: board.threatCells.slice(),
   count: board.count.slice(),
   reserve: board.reserve.slice(),
-  hash: [board.hashLo, board.hashHi, board.stm, board.moveNumber],
+  hash: [board.hashLo, board.hashHi, board.stm],
 });
 
 const pieces = (board: EngineBoard): string[] => {
@@ -76,6 +76,49 @@ function expectedOutcome(before: GameState, after: GameState): number {
   if (!after.result) return NONE;
   if (after.result.kind === 'draw') return DRAW;
   return after.result.winner === before.turn ? WIN : LOSS;
+}
+
+/** The pieces of `board` in separate connected groups. */
+function groupsOf(board: Map<string, Player>): string[][] {
+  const groups: string[][] = [];
+  const done = new Set<string>();
+  for (const start of board.keys()) {
+    if (done.has(start)) continue;
+    const group = [start];
+    done.add(start);
+    for (let i = 0; i < group.length; i++) {
+      for (const next of neighborsOf(parseHexKey(group[i])).map(hexKey)) {
+        if (board.has(next) && !done.has(next)) {
+          done.add(next);
+          group.push(next);
+        }
+      }
+    }
+    groups.push(group);
+  }
+  return groups;
+}
+
+/** What `EngineBoard.structure` should report, found by picking up each piece in turn. */
+function expectedStructure(state: GameState): number[] {
+  const cuts = { red: 0, black: 0 };
+  const gains = { red: 0, black: 0 };
+  for (const [key, owner] of state.board) {
+    const rest = new Map(state.board);
+    rest.delete(key);
+    const groups = groupsOf(rest);
+    if (groups.length < 2) continue;
+    cuts[owner]++;
+    const largest = Math.max(...groups.map((group) => group.length));
+    for (const kept of groups.filter((group) => group.length === largest)) {
+      const lost = [...rest.keys()].filter((cell) => !kept.includes(cell));
+      const lostOwn = lost.filter((cell) => rest.get(cell) === owner).length;
+      gains[owner] = Math.max(gains[owner], lost.length - 2 * lostOwn);
+    }
+  }
+  const me = state.turn;
+  const them = me === 'red' ? 'black' : 'red';
+  return [cuts[me], cuts[them], gains[me], gains[them]];
 }
 
 /** Plays a game with random moves, checking the engine's board against the rules at every turn. */
@@ -97,6 +140,16 @@ function checkRandomGame(start: GameState, seed: number, maxMoves: number): { mo
     for (let i = 0; i < n; i++) engineNames.set(moveName(state, board.toMove(moveBuf[i])), i);
     assert.deepEqual([...engineNames.keys()].sort(), [...names.keys()].sort(), `legal moves at move ${state.moves.length}`);
     assert.equal(engineNames.size, n, 'the engine lists no move twice');
+    const canWin = [...moveBuf.subarray(0, n)].some((move) => {
+      board.make(move);
+      const won = board.outcome() === WIN;
+      board.unmake();
+      return won;
+    });
+    assert.equal(board.winningMove() >= 0, canWin, `a winning move is found when there is one, at move ${state.moves.length}`);
+    const structure = [0, 0, 0, 0];
+    board.structure(structure);
+    assert.deepEqual(structure, expectedStructure(state), `how the board hangs together, at move ${state.moves.length}`);
 
     // While placing, steer away from wins so that games reach the moving phase.
     let choices = [...names.keys()];
@@ -149,13 +202,6 @@ test('the engine board agrees with the rules on random games', () => {
   assert.ok(movingPhaseMoves > 100, `moving phase was exercised (${movingPhaseMoves} moves)`);
   assert.ok(removed > 20, `captures were exercised (${removed} pieces)`);
 });
-
-function position(red: Cell[], black: Cell[], turn: Player, reserve = 10): GameState {
-  const board = new Map<string, Player>();
-  for (const [q, r] of red) board.set(`${q},${r}`, 'red');
-  for (const [q, r] of black) board.set(`${q},${r}`, 'black');
-  return { firstPlayer: 'red', board, reserve: { red: reserve, black: reserve }, turn, moves: [], result: null };
-}
 
 const at = (q: number, r: number): Hex => ({ q, r });
 const ROW: Cell[] = [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0]];
@@ -211,7 +257,13 @@ test('the engine ranks several next moves, best first for the player to move', (
   const forBlack = think(position(black, red, 'black'), { maxDepth: 4, lines: 4 });
   assert.equal(forBlack.lines[0].mate, -2);
   for (let i = 1; i < 4; i++) assert.ok(forBlack.lines[i].score >= forBlack.lines[i - 1].score);
-  assert.deepEqual(forBlack.lines.map((line) => line.score), forRed.lines.map((line) => -line.score));
+  // Exactly mirrored scores need the classic search: the modern one's reductions depend on
+  // the order of equally promising moves, which differs between the two boards.
+  const mirrored = (board: GameState) => think(board, { maxDepth: 4, lines: 4, search: 'classic' });
+  assert.deepEqual(
+    mirrored(position(black, red, 'black')).lines.map((line) => line.score),
+    mirrored(position(red, black, 'red')).lines.map((line) => -line.score),
+  );
 
   assert.equal(think(position(red, black, 'red'), { maxDepth: 2 }).lines.length, 1);
 });

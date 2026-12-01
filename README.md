@@ -31,6 +31,7 @@ Other commands:
 | `npm run typecheck` | Type-checks without building                 |
 | `npm run train`     | Trains the computer player (see below)       |
 | `npm run match`     | Tests trained weights against the originals  |
+| `npm run compare`   | Tests two levels against each other          |
 
 ## Playing
 
@@ -84,7 +85,7 @@ faded. Panning and zooming work as usual. A game you were playing is kept while 
 analyze another one: go **Home**, then **Continue game**.
 
 Under the player panels the computer scores the position, thinking for up to two
-seconds:
+seconds and first looking for forced wins (see [Forced wins](#forced-wins)):
 
 - **Positive means red is ahead, negative means black is ahead**, and 0.0 is level.
   The number is on a winning-odds scale: +1.0 is odds of about 2.7 to 1 (a 73% chance)
@@ -93,8 +94,9 @@ seconds:
   does; **−M3** is the same for black.
 - The bar shows the same thing as a share: the red part is red's winning chance.
 
-The score is the computer's judgement, not a proof. Forced wins (the "M" scores) are
-checked against every reply, but only as far ahead as it had time to look.
+The score is the computer's judgement, not a proof, but the "M" scores are proofs: a
+forced win is checked against every reply. The reverse does not hold: a forced win
+the computer did not have time to find gets no "M".
 
 ### Explore mode
 
@@ -131,12 +133,15 @@ each position. More time lets it look more turns ahead:
 | Low       | up to 3 seconds  |
 | Medium    | up to 15 seconds |
 | High      | up to 1 minute   |
-| Very high | up to 2 minutes  |
 
 The table and the labels update while it thinks, and it stops early if it finds a
 forced win. Raising the setting makes it think again about the position on screen;
 lowering it keeps what it already worked out. Each extra turn of look-ahead costs
 several times more thinking, so the higher settings add a turn or two, not many.
+
+When the player to move can force a win, every move that wins as quickly is listed with
+its "M" score. When the opponent threatens a forced win, a move found not to stop it is
+listed with the opponent's "M" score.
 
 The labels disappear while you have a piece picked up. Ranking several moves costs
 time, so in the moving phase the computer looks fewer turns ahead here than it does
@@ -154,13 +159,76 @@ that game has unsaved moves.
 The computer plays the way classical chess engines such as Stockfish do:
 
 1. **Search.** It tries its moves, the replies to each, the replies to those, and so
-   on, as far ahead as time allows, assuming both sides pick their best move.
+   on, as far ahead as time allows, assuming both sides pick their best move. It looks
+   most closely at the most promising moves, and (except for Easy and Medium) uses the
+   tricks chess engines use to spend its time where it matters:
+   - **killer moves and history:** moves that recently refuted others are tried first;
+   - **late-move reductions:** moves late in that order are first searched less deeply,
+     and searched in full only if they turn out better than expected;
+   - **null-move pruning:** if a position stays good even when the player to move
+     passes, it is not searched further;
+   - **several threads:** each searches a share of the possible moves, and their
+     results are combined. Browsers let threads share memory only on pages served with
+     special headers, which a page opened from a file cannot have, so the threads
+     cannot pool what they have learned; this helps less than it would in a chess
+     engine. Hard uses all cores but one, up to eight.
 2. **Scoring.** Positions at the end of that look-ahead get a score from a formula
    that counts things such as "my unblocked lines with 4 of 6 pieces" or "cells where
-   the opponent would complete a shape", each multiplied by a weight.
+   the opponent would complete a shape", each multiplied by a weight. It also counts
+   how the board hangs together: each side's pieces whose pick-up would split the
+   board, and the most of the other side's pieces one such pick-up could cut off.
+   Working those out slows the search by about a third in the moving phase.
 3. **Training** finds good values for those weights.
 
-Code: `src/engine/` (the search and the scoring), `train/` (the training).
+Hard and analysis use the trained weights and all of the search above. Easy and Medium
+use the classic weights, trained before the board-structure features were added and
+never changed since, and the classic search (one thread, none of the tricks), so that
+their difficulty stays the same. When analysing, a search for forced wins comes first.
+
+Code: `src/engine/` (the search, the forced wins and the scoring), `train/` (the training).
+
+### Forced wins
+
+A few definitions:
+
+- A **winning move** completes one of the three shapes.
+- A **critical group** is five of the six cells of a shape held by one player, with the
+  sixth cell empty.
+- A **forcing move** leaves its player a critical group they could complete on their
+  next turn, and leaves the opponent exactly one way to stop that: putting a piece on
+  the sixth cell. The opponent must have no winning move of their own, and no other way
+  out, such as picking up a piece that discards part of the group.
+- A **forced win** is a chain of forcing moves that ends in a winning move. In the
+  moving phase the opponent may block with any of their pieces, and the chain has to
+  work whichever they use.
+
+Following only forcing moves keeps the search narrow, so it sees much further along
+those lines than the usual search. When analysing a position, before the usual search,
+the computer:
+
+1. looks for a forced win for the player to move;
+2. looks for a forced win for the opponent, as if the player could pass. If there is
+   one, it checks which moves fail to stop it; those count as lost, and the usual search
+   does not consider them. In the moving phase not every move is checked (see below),
+   and the ones that were not are searched as usual;
+3. looks for a quiet move (one that is not forcing) after which the player has forced
+   wins that no single reply stops. Such a move wins too.
+
+It is used only for analysis, where it finds and proves forced wins much sooner. When
+playing, it did not make the computer choose better moves: the usual search already
+finds these wins, because while placing a forced block costs it no look-ahead.
+
+This takes up to 40% of the thinking time, and at most three seconds. While placing it
+usually takes well under a millisecond; in the moving phase, typically a few hundredths
+of a second, sometimes the whole allowance. Some limits keep it that fast:
+
+- In the moving phase it looks for forced wins of at most three of the player's own
+  moves (while placing, any length), and for each cell that makes a critical group it
+  tries the two pieces best picked up.
+- A chain that begins while placing is not followed into the moving phase, except for a
+  winning move there.
+- In the moving phase, steps 2 and 3 consider the 20 most promising destinations (with
+  the two best pieces for each), not every move.
 
 ### Training
 
@@ -181,15 +249,18 @@ Training works by self-play, in rounds called generations:
 Things to know:
 
 - **The result is `trained/weights.json`**, a small readable file that `npm run build`
-  builds into the page. The copy in this folder came from a 14-minute run, so the game
-  works without training anything. In a 400-game match those weights scored 87%
-  against the hand-written ones they started from.
+  builds into the page for Hard and analysis. The copy in this folder is already
+  trained, so the game works without training anything. Training never changes
+  `trained/classic-weights.json`, which Easy and Medium use.
+- **Weights are matched to features by name.** When the scoring formula gains a
+  feature, earlier weights still load and the new feature starts at 0. Training then
+  keeps its weights but records positions afresh, since the old ones lack the feature.
 - **It can be stopped and continued.** Progress is saved after every generation in
   `training/`. Press Ctrl+C to stop; run the command again to carry on. Add `--fresh`
   to throw earlier training away and start from the hand-written weights.
 - **It uses all CPU cores but one** by default (`--workers N` to change). One
   generation takes a few minutes with the default settings.
-- **Most of the gain comes early.** There are only 70 weights, so the first few
+- **Most of the gain comes early.** There are only 78 weights, so the first few
   generations do most of the work and long runs refine rather than transform. A
   generation's match can swing by several points either way from luck alone, which
   is why some generations are rejected.
@@ -197,11 +268,67 @@ Things to know:
   engine looks during training games.
 
 To check that training helped, play the trained weights against the hand-written
-ones they started from:
+ones, or against any other weights file:
 
 ```sh
-npm run match
+npm run match                                                  # against the hand-written weights
+npm run match -- trained/weights.json trained/classic-weights.json
+npm run match -- trained/weights.json trained/classic-weights.json --ms 1000 --openings 50
 ```
+
+By default both look a fixed number of turns ahead, which shows which weights judge
+positions better. With `--ms N` each thinks N milliseconds a move instead, which also
+counts how much slower a set of weights makes the search, as in real play. Each
+opening is played twice, with the colours swapped.
+
+### Testing the search
+
+`npm run duel` plays timed games between two set-ups of Hard's engine, both with the
+trained weights, to measure changes to the search:
+
+```sh
+npm run duel -- modern classic --workers 8     # the modern search against the classic one
+npm run duel -- modern:4 modern --workers 8    # four threads against one
+```
+
+A set-up is `modern` or `classic`, with `:N` for N threads. Each thinks `--ms`
+milliseconds a move (default 1000); `--openings N` sets how many openings of four
+random moves are played, each twice with the colours swapped (default 50). The report
+gives the score, the results with each colour, and how far ahead each set-up looked.
+Timed games are fairest when every thread has a fast core to itself: on a Mac with
+eight performance cores, use `--workers 8`.
+
+### Testing the levels
+
+Whole games are a slow way to tell two levels apart: most moves are the same for both,
+and the first player wins most games between engines. `npm run compare` looks only at
+the moves where two levels differ:
+
+```sh
+npm run compare -- h m     # Hard against Medium
+```
+
+1. It plays quick games from six openings that the engine scores as even (all five
+   moves in: no position after two or three moves is even, they all favour red), and
+   takes 300 positions from them, half while placing and half while moving.
+2. Both levels choose a move in every position, each thinking as it does in the game.
+3. Where they choose differently, a referee (the analysis engine, thinking for 10
+   seconds) scores the position after each move. A move is better if it scores at least
+   0.25 higher.
+
+The report gives, for each phase, how often the levels disagreed and which move the
+referee preferred. The "chance" column is how likely a split at least that uneven would
+be if neither level were better (a sign test): below 0.05 is a clear result. The
+positions where they disagreed are saved in `comparisons/`, to open with **Analyze
+saved game**. A run takes about 10 minutes.
+
+The referee is the same engine thinking longer, so it can tell a deeper search from a
+shallower one, but not a better scoring formula from a worse one: test those with games
+(`npm run match`).
+
+Levels are named `e`, `m` and `h`. The options are `--positions N`, `--referee-ms N`,
+`--seed N` and `--workers N`. Timed searches are fairest when every worker has a fast
+core to itself: on a Mac with eight performance cores, use `--workers 8`.
 
 ## Rules as implemented
 
@@ -256,7 +383,8 @@ finished or not.
 - `keep` appears only when the player had to choose between equally large groups; it
   names any piece of the group that stayed.
 - A game against the computer also has `"computer": { "plays": "black", "level": "medium" }`,
-  so that loading it carries on against the computer.
+  so that loading it carries on against the computer. The levels are `easy`, `medium`
+  and `hard`.
 - `status` and `savedAt` are for people reading the file. Loading replays `moves`
   through the rules, so a file with an illegal move is rejected with a message saying
   which move is wrong.
@@ -267,15 +395,19 @@ finished or not.
 src/hex.ts           hexagon grid maths
 src/game.ts          the rules (no browser code)
 src/save.ts          saved-game format
+src/levels.ts        how long each level thinks, with which weights and search
 src/panzoom.ts       drag, wheel and pinch handling
 src/main.ts          the user interface
-src/engineClient.ts  runs the engine in a background thread of the page
-src/engine/          the computer player: fast board, search, scoring
+src/engineClient.ts  runs the engine in background threads of the page
+src/engine/          the computer player: fast board, search, threads, forced wins, scoring
 src/index.html       page template
 src/styles.css       styling
-train/               training by self-play (`npm run train`, `npm run match`)
-trained/weights.json the trained weights that get built into the page
+train/               training by self-play (`npm run train`, `npm run match`),
+                     comparing levels (`npm run compare`) and searches (`npm run duel`)
+trained/weights.json the trained weights that get built into the page (Hard, analysis)
+trained/classic-weights.json  the weights Easy and Medium use, kept as they were
 training/            working files of a training run (safe to delete)
+comparisons/         positions saved by `npm run compare` (safe to delete)
 build.mjs            bundles everything into dist/six.html
 test/                unit tests
 ```
