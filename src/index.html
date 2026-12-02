@@ -21,7 +21,6 @@
     <button id="home-new" class="btn primary" type="button">New game</button>
     <button id="home-computer" class="btn" type="button">Play against the computer</button>
     <button id="home-load" class="btn" type="button">Load saved game</button>
-    <button id="home-analyze" class="btn" type="button">Analyze saved game</button>
   </div>
   <label class="option">
     <span>Show where pieces can go</span>
@@ -46,11 +45,19 @@
     <nav class="toolbar">
       <button id="btn-home" class="btn small" type="button">Home</button>
       <button id="btn-undo" class="btn small" type="button">Undo</button>
+      <label id="evaluation-switch" class="switch" title="Show the computer's score for each position of the saved game" hidden>
+        <span>Evaluation</span>
+        <input id="evaluation" type="checkbox" role="switch">
+      </label>
+      <button id="btn-explore" class="btn small" type="button" hidden>Explore</button>
+      <button id="btn-exit-explore" class="btn small" type="button" hidden>Exit explore mode</button>
+      <label id="explore-evaluation-switch" class="switch" title="In explore mode, show the evaluation bar and the best next moves" hidden>
+        <span>Explore evaluation</span>
+        <input id="explore-evaluation" type="checkbox" role="switch" checked>
+      </label>
       <button id="btn-save" class="btn small" type="button">Save</button>
       <button id="btn-load" class="btn small" type="button">Load</button>
       <button id="btn-new" class="btn small primary" type="button">New game</button>
-      <button id="btn-explore" class="btn small" type="button" hidden>Explore</button>
-      <button id="btn-exit-explore" class="btn small" type="button" hidden>Exit explore mode</button>
       <button id="btn-play-here" class="btn small primary" type="button" hidden>Play from here</button>
     </nav>
   </header>
@@ -121,6 +128,11 @@
     </div>
   </div>
 
+  <div id="engine-status" class="engine-status" role="status" hidden>
+    <span class="spinner" aria-hidden="true"></span>
+    <span id="engine-status-text"></span>
+  </div>
+
   <footer id="stepper" class="stepper" hidden>
     <button id="step-first" type="button" aria-label="Go to the start of the game" title="Start of the game (Home)">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h2.5v12H4zM16 4 8 10l8 6z"/></svg>
@@ -134,6 +146,18 @@
     </button>
     <button id="step-last" type="button" aria-label="Go to the end of the game" title="End of the game (End)">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 4H16v12h-2.5zM4 4l8 6-8 6z"/></svg>
+    </button>
+  </footer>
+
+  <footer id="history" class="stepper history" hidden>
+    <button id="history-undo" type="button" title="Take back the last move tried (left arrow)">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 4 3.5 8l4 4M3.5 8H12a4 4 0 0 1 0 8H8"/></svg>
+      <span>Undo</span>
+    </button>
+    <span id="history-counter" class="step-counter"></span>
+    <button id="history-redo" type="button" title="Play the move taken back again (right arrow)">
+      <span>Redo</span>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4l4 4-4 4M16.5 8H8a4 4 0 0 0 0 8h4"/></svg>
     </button>
   </footer>
 </div>
@@ -183,12 +207,36 @@
   </form>
 </dialog>
 
-<dialog id="confirm-dialog">
-  <form method="dialog">
-    <p id="confirm-message"></p>
+<dialog id="play-dialog">
+  <form id="play-form" method="dialog">
+    <h2>Play from here</h2>
+    <p id="play-warning" class="warning" hidden>The game you were playing has unsaved moves and will be discarded.</p>
+    <p id="play-turn" class="dialog-note"></p>
+    <fieldset class="choice">
+      <legend>Opponent</legend>
+      <div class="options">
+        <label><input type="radio" name="opponent" value="person" checked><span>Another person</span></label>
+        <label><input type="radio" name="opponent" value="computer"><span>The computer</span></label>
+      </div>
+    </fieldset>
+    <fieldset id="play-colour" class="choice">
+      <legend>Your colour</legend>
+      <div class="options">
+        <label><input type="radio" name="colour" value="red" checked><span>Red</span></label>
+        <label><input type="radio" name="colour" value="black"><span>Black</span></label>
+      </div>
+    </fieldset>
+    <fieldset id="play-level" class="choice">
+      <legend>Level</legend>
+      <div class="options">
+        <label><input type="radio" name="level" value="easy"><span>Easy</span></label>
+        <label><input type="radio" name="level" value="medium" checked><span>Medium</span></label>
+        <label><input type="radio" name="level" value="hard"><span>Hard</span></label>
+      </div>
+    </fieldset>
     <div class="dialog-actions">
-      <button id="confirm-ok" class="btn primary" value="ok">Continue</button>
-      <button class="btn" value="">Cancel</button>
+      <button class="btn primary" value="start">Start game</button>
+      <button class="btn" value="" formnovalidate>Cancel</button>
     </div>
   </form>
 </dialog>

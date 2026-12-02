@@ -19,6 +19,8 @@ import type { EngineInfo, EngineLimits, EngineLine } from './engine/index.ts';
 import { labelMoves } from './hints.ts';
 import type { MoveLabels } from './hints.ts';
 import { PanZoom } from './panzoom.ts';
+import { canRedo, canUndo, movesAhead, movesTried, playMove, redoMove, startTree, undoMove } from './exploreTree.ts';
+import type { ExploreTree } from './exploreTree.ts';
 import { LEVEL_LIMITS } from './levels.ts';
 import { isLevel, parseSave, saveFileName, serializeGame } from './save.ts';
 import type { ComputerOpponent, SavedGame } from './save.ts';
@@ -55,31 +57,19 @@ interface Selection {
 }
 
 /**
- * A saved game opened for stepping through, move by move: either to analyse it, or
- * (after "Load saved game") to choose the position to play on from.
+ * A saved game opened for stepping through, move by move: to look back over it, to try
+ * out other moves in explore mode, or to choose the position to play on from.
  */
 interface Review {
   /** The position after each number of moves: `states[0]` is the empty board. */
   states: GameState[];
   index: number;
-  /** True for "Analyze saved game": positions are scored and explore mode is offered. */
-  analysed: boolean;
+  /** Whether the evaluation bar is switched on, so that positions stepped to are scored. */
+  evaluation: boolean;
   /** The computer opponent recorded in the file, kept for "Play from here". */
   computer: ComputerOpponent | null;
   /** The engine's latest report on each position, once it has been asked. */
   scores: (EngineInfo | undefined)[];
-  explore: Explore | null;
-}
-
-/** Explore mode: trying out moves for both sides from a position of the analysed game. */
-interface Explore {
-  /** The position explore mode was entered from. */
-  start: GameState;
-  state: GameState;
-  /** The engine's reports, by number of moves tried since `start`. */
-  scores: (EngineInfo | undefined)[];
-  /** The look-ahead setting (an index into EFFORTS) each report was made with. */
-  efforts: number[];
 }
 
 function byId<T extends Element = HTMLElement>(id: string): T {
@@ -100,15 +90,20 @@ const boardLayer = byId<SVGGElement>('layer');
 const fileInput = byId<HTMLInputElement>('file-input');
 const newDialog = byId<HTMLDialogElement>('new-dialog');
 const newWarning = byId('new-warning');
-const confirmDialog = byId<HTMLDialogElement>('confirm-dialog');
-const confirmMessage = byId('confirm-message');
-const confirmOk = byId('confirm-ok');
+const playDialog = byId<HTMLDialogElement>('play-dialog');
+const playForm = byId<HTMLFormElement>('play-form');
+const playWarning = byId('play-warning');
+const playTurn = byId('play-turn');
 const exploreButton = byId<HTMLButtonElement>('btn-explore');
+const evaluationSwitch = byId<HTMLInputElement>('evaluation');
+const exploreEvaluationSwitch = byId<HTMLInputElement>('explore-evaluation');
 const playHereButton = byId<HTMLButtonElement>('btn-play-here');
 const movesPanel = byId('moves-panel');
 const movesTitle = byId('moves-title');
 const movesRows = byId('moves-rows');
 const movesNote = byId('moves-note');
+const engineStatus = byId('engine-status');
+const engineStatusText = byId('engine-status-text');
 const effortButtons = EFFORTS.map(({ name, limit }, index) => {
   const button = document.createElement('button');
   button.type = 'button';
@@ -127,6 +122,9 @@ const evalScore = byId('eval-score');
 const evalFill = byId('eval-fill');
 const evalNote = byId('eval-note');
 const stepCounter = byId('step-counter');
+const historyCounter = byId('history-counter');
+const historyUndo = byId<HTMLButtonElement>('history-undo');
+const historyRedo = byId<HTMLButtonElement>('history-redo');
 const stepButtons = {
   first: byId<HTMLButtonElement>('step-first'),
   back: byId<HTMLButtonElement>('step-back'),
@@ -147,14 +145,19 @@ let thinkingTicket = 0;
 const engine = new EngineClient();
 /** Set while the game screen shows a saved game instead of the game being played. */
 let review: Review | null = null;
-/** What the next file chosen in the file dialog is for. */
-let loadPurpose: 'play' | 'analysis' = 'play';
+/**
+ * Set in explore mode: the moves tried for both sides (see exploreTree.ts), from a position
+ * of the saved game on screen or of the game being played against the computer.
+ */
+let explore: ExploreTree | null = null;
 /** True while the board view is still framed for a saved game rather than the game being played. */
 let viewFramedForReview = false;
 /** True when the game has moves that have not been saved to a file. */
 let unsaved = false;
 /** How long the engine thinks in explore mode: an index into EFFORTS. */
 let effort = 0;
+/** Whether explore mode shows the evaluation bar and the best next moves. */
+let exploreEvaluation = true;
 /** Whether the spots where a piece can go are outlined on the board. */
 let showSpots = readShowSpots();
 
@@ -200,17 +203,27 @@ const panZoom = new PanZoom(boardSvg, boardLayer, (x, y) =>
 
 /** The position on screen: the explored line, a step of a saved game, or the game being played. */
 function shownState(): GameState {
-  if (!review) return game;
-  return review.explore ? review.explore.state : review.states[review.index];
+  if (explore) return explore.at.state;
+  return review ? review.states[review.index] : game;
 }
 
 /** True when clicking the board makes moves: while playing (on your turn) or exploring. */
-const canMove = (): boolean =>
-  review ? review.explore !== null : !thinking && !isComputerTurn();
+const canMove = (): boolean => explore !== null || (!review && !thinking && !isComputerTurn());
+
+/** True when explore mode is on offer: from a saved game, or when playing the computer. */
+const canExplore = (): boolean => review !== null || computer !== null;
+
+/**
+ * True when the engine scores the position on screen and the evaluation bar shows: in
+ * explore mode, and while stepping through a saved game, each if its own evaluation is
+ * switched on. A game being played is not scored.
+ */
+const scoring = (): boolean => (explore ? exploreEvaluation : (review?.evaluation ?? false));
 
 function showHome(): void {
   stopThinking();
   review = null;
+  explore = null;
   selection = null;
   toastBox.classList.remove('raised');
   homeScreen.hidden = false;
@@ -237,25 +250,30 @@ function startGame(state: GameState, opponent: ComputerOpponent | null): void {
   hasGame = true;
   selection = null;
   review = null;
+  explore = null;
   unsaved = false;
   showGame();
   fitBoard();
   computerTurn();
 }
 
-/** Opens a saved game for stepping through: at its start to analyse it, at its end to play on. */
-function startReview(saved: SavedGame, analysed: boolean): void {
+/** Opens a saved game for stepping through, from its start and without the evaluation bar. */
+function startReview(saved: SavedGame): void {
   stopThinking();
   const states = [createGame(saved.state.firstPlayer)];
-  for (const move of saved.state.moves) states.push(applyMove(states[states.length - 1], move));
+  for (const move of saved.state.moves) {
+    const next = applyMove(states[states.length - 1], move);
+    previousStates.set(next, states[states.length - 1]);
+    states.push(next);
+  }
   review = {
     states,
-    index: analysed ? 0 : states.length - 1,
-    analysed,
+    index: 0,
+    evaluation: false,
     computer: saved.computer,
     scores: [],
-    explore: null,
   };
+  explore = null;
   selection = null;
   showGame();
   fitBoard();
@@ -263,100 +281,173 @@ function startReview(saved: SavedGame, analysed: boolean): void {
 }
 
 function stepTo(index: number): void {
-  if (!review || review.explore) return;
+  if (!review || explore) return;
   review.index = Math.min(Math.max(index, 0), review.states.length - 1);
   render();
   scorePosition();
 }
 
 function enterExplore(): void {
-  if (!review || review.explore) return;
-  const start = review.states[review.index];
+  if (explore || !canExplore()) return;
+  const start = shownState();
+  if (start.result) return;
+  // In a game against the computer, its move waits until explore mode is left.
+  if (!review) stopThinking();
   // The score already worked out is shown until the engine has ranked the next moves too.
-  const known = review.scores[review.index];
-  review.explore = {
-    start,
-    state: start,
-    scores: [known && { ...known, lines: [], done: false }],
-    efforts: [],
-  };
+  const known = scoreStore()?.get();
+  explore = startTree(start);
+  if (known) explore.root.report = { ...known, lines: [], done: false };
   selection = null;
+  // With its evaluation switched off explore mode works nothing out, so a search under way stops.
+  if (!scoring()) engine.cancel();
   render();
   scorePosition();
 }
 
 /** Leaves explore mode, back to the position it was entered from. */
 function exitExplore(): void {
-  if (!review?.explore) return;
-  // Keep the score worked out for the starting position while exploring.
-  if (review.explore.scores[0]?.done) review.scores[review.index] = review.explore.scores[0];
-  review.explore = null;
+  if (!explore) return;
+  const first = explore.root.report;
+  explore = null;
   selection = null;
+  // Whatever the engine was still working out for explore mode is no longer wanted.
+  engine.cancel();
+  // Keep the score worked out for the starting position while exploring.
+  if (first?.done) scoreStore()?.set(first);
   render();
-  scorePosition();
+  if (review) scorePosition();
+  else computerTurn();
 }
 
-/** Number of moves tried so far in explore mode. */
-const exploreDepth = (explore: Explore): number =>
-  explore.state.moves.length - explore.start.moves.length;
+/** Sets which option of a group of radio buttons in a form is chosen. */
+function setChoice(form: HTMLFormElement, name: string, value: string): void {
+  (form.elements.namedItem(name) as RadioNodeList).value = value;
+}
 
-/** Starts a game from the position on screen, replacing the game being played. */
+/** In the "Play from here" dialog, the computer's settings show only when it is the opponent. */
+function showPlayChoices(): void {
+  const againstPerson = new FormData(playForm).get('opponent') !== 'computer';
+  byId('play-colour').hidden = againstPerson;
+  byId('play-level').hidden = againstPerson;
+}
+
+/**
+ * Starts a game from the position on screen, against another person or the computer.
+ * From a saved game it replaces the game being played; from explore mode in a game
+ * against the computer, that game carries on along the moves that were tried.
+ */
 async function playFromHere(): Promise<void> {
-  if (!review) return;
+  if (!review && !explore) return;
   const state = shownState();
   if (state.result) return;
-  if (unsaved) {
-    confirmMessage.textContent =
-      'Play from here? The game you were playing has unsaved moves and will be discarded.';
-    confirmOk.textContent = 'Play from here';
-    if ((await ask(confirmDialog)) !== 'ok') return;
+  const explored = explore !== null && movesTried(explore) > 0;
+  if (!review && !explored) return;
+
+  // The dialog starts from the opponent the game had; otherwise you play the side to move.
+  const before = review ? review.computer : computer;
+  setChoice(playForm, 'opponent', before ? 'computer' : 'person');
+  setChoice(playForm, 'colour', before ? otherPlayer(before.plays) : state.turn);
+  setChoice(playForm, 'level', before?.level ?? 'medium');
+  showPlayChoices();
+  playWarning.hidden = !review || !unsaved;
+  playTurn.textContent = `${NAMES[state.turn]} is to move.`;
+  if ((await ask(playDialog)) !== 'start') return;
+
+  const form = new FormData(playForm);
+  const level = form.get('level');
+  const opponent: ComputerOpponent | null =
+    form.get('opponent') === 'computer'
+      ? { plays: form.get('colour') === 'black' ? 'red' : 'black', level: isLevel(level) ? level : 'medium' }
+      : null;
+  if (review) {
+    startGame(state, opponent);
+    // Moves tried in explore mode exist nowhere else, so they count as unsaved.
+    unsaved = explored;
+    return;
   }
-  // Moves tried in explore mode exist nowhere else, so they count as unsaved.
-  const explored = review.explore !== null && exploreDepth(review.explore) > 0;
-  startGame(state, review.computer);
-  unsaved = explored;
+  engine.cancel();
+  game = state;
+  computer = opponent;
+  explore = null;
+  selection = null;
+  unsaved = true;
+  render();
+  computerTurn();
 }
 
-/** The engine's report on the position on screen, and where to store a new one. */
-function scoreSlot(current: Review): { scores: (EngineInfo | undefined)[]; slot: number } {
-  return current.explore
-    ? { scores: current.explore.scores, slot: exploreDepth(current.explore) }
-    : { scores: current.scores, slot: current.index };
+interface ScoreStore {
+  get(): EngineInfo | undefined;
+  set(info: EngineInfo): void;
 }
 
-/** Asks the engine to score the position shown while analysing, unless it already has. */
+/**
+ * Where the engine's report on the position now on screen is kept: null for a position
+ * of a game being played, which is not scored.
+ */
+function scoreStore(): ScoreStore | null {
+  if (explore) {
+    const node = explore.at;
+    return { get: () => node.report, set: (info) => void (node.report = info) };
+  }
+  if (!review) return null;
+  const scores = review.scores;
+  const slot = review.index;
+  return { get: () => scores[slot], set: (info) => void (scores[slot] = info) };
+}
+
+/** Asks the engine to score the position on screen, unless it does not need to. */
 function scorePosition(): void {
-  const current = review;
-  if (!current || !current.analysed) return;
-  const explore = current.explore;
+  const store = scoreStore();
+  if (!scoring() || !store) return;
+  const forReview = review;
+  const explored = explore;
   const state = shownState();
-  const { scores, slot } = scoreSlot(current);
+  const node = explored?.at;
   // In explore mode a finished report is redone if more look-ahead has been asked for since.
-  const settled = scores[slot]?.done && (!explore || explore.efforts[slot] >= effort);
+  const settled = store.get()?.done && (!node || node.effort >= effort);
   if (state.result || settled) {
     engine.cancel();
     return;
   }
-  const limits = explore
+  const limits = explored
     ? { ...ANALYSIS_LIMITS, timeMs: EFFORTS[effort].timeMs, lines: SUGGESTED_MOVES }
     : ANALYSIS_LIMITS;
-  if (explore) explore.efforts[slot] = effort;
+  if (node) node.effort = effort;
   // An earlier report stays on screen, marked unfinished, until the new search has
   // looked at least as far ahead; a search always starts again from one turn ahead.
-  const earlier = scores[slot];
+  const earlier = store.get();
   if (earlier?.done) {
-    scores[slot] = { ...earlier, done: false };
+    store.set({ ...earlier, done: false });
     renderPanels();
   }
   engine.request(state, limits, (info) => {
-    if (review !== current || current.explore !== explore) return;
+    if (review !== forReview || explore !== explored) return;
     if (!info.done && earlier && earlier.lines.length > 0 && info.depth < earlier.depth) return;
-    scores[slot] = info;
+    store.set(info);
     if (shownState() !== state) return;
     // In explore mode the report also changes the suggestions drawn on the board.
-    if (explore) render();
+    if (explored) render();
     else renderScore();
   });
+}
+
+/** Switches the evaluation bar of the saved game on screen on or off. */
+function setEvaluation(show: boolean): void {
+  if (!review) return;
+  review.evaluation = show;
+  // Switched off, nothing is scored while stepping, so a search under way is dropped.
+  if (!scoring()) engine.cancel();
+  render();
+  scorePosition();
+}
+
+/** Switches explore mode's evaluation bar and best moves on or off. */
+function setExploreEvaluation(show: boolean): void {
+  exploreEvaluation = show;
+  // Switched off, nothing is worked out in explore mode, so a search under way is dropped.
+  if (explore && !show) engine.cancel();
+  render();
+  scorePosition();
 }
 
 /** Changes how long the engine thinks in explore mode, and thinks again if that is longer. */
@@ -373,11 +464,10 @@ interface Suggestions {
 
 /** The engine's best next moves for the position being explored, with their labels. */
 function suggestions(): Suggestions | null {
-  if (!review?.explore || shownState().result) return null;
-  const { scores, slot } = scoreSlot(review);
+  if (!explore || !exploreEvaluation || shownState().result) return null;
   const seen = new Set<string>();
   // Two moves that differ only in which group stays would get the same labels.
-  const lines = (scores[slot]?.lines ?? []).filter(({ move }) => {
+  const lines = (scoreStore()?.get()?.lines ?? []).filter(({ move }) => {
     const name = move.type === 'place' ? hexKey(move.to) : `${hexKey(move.from)}>${hexKey(move.to)}`;
     return !seen.has(name) && seen.add(name);
   });
@@ -390,7 +480,7 @@ const isComputerTurn = (): boolean =>
 
 /** Lets the computer move if it is its turn in the game being played. */
 function computerTurn(): void {
-  if (review || thinking || !computer || !isComputerTurn()) return;
+  if (review || explore || thinking || !computer || !isComputerTurn()) return;
   thinking = true;
   const ticket = ++thinkingTicket;
   const started = performance.now();
@@ -413,21 +503,19 @@ function stopThinking(): void {
 }
 
 function commit(move: Move): void {
+  const current = shownState();
   let next: GameState;
   try {
-    next = applyMove(shownState(), move);
+    next = applyMove(current, move);
   } catch (error) {
     if (!(error instanceof IllegalMoveError)) throw error;
     toast(error.message, true);
     return;
   }
+  previousStates.set(next, current);
   selection = null;
-  const explore = review?.explore;
   if (explore) {
-    explore.state = next;
-    // Reports for moves that were taken back and replaced no longer apply.
-    explore.scores.length = exploreDepth(explore);
-    explore.efforts.length = exploreDepth(explore);
+    playMove(explore, next);
     render();
     scorePosition();
     return;
@@ -451,15 +539,13 @@ function undo(): void {
     render();
     return;
   }
-  if (review) {
-    const explore = review.explore;
-    if (!explore || exploreDepth(explore) === 0) return;
-    explore.state = replay(explore.state.firstPlayer, explore.state.moves.slice(0, -1));
+  if (explore) {
+    if (!undoMove(explore)) return;
     render();
     scorePosition();
     return;
   }
-  if (ownMoves() === 0) return;
+  if (review || ownMoves() === 0) return;
   stopThinking();
   let count = game.moves.length - 1;
   // Against the computer, its reply is taken back too, so that it is your turn again.
@@ -470,6 +556,14 @@ function undo(): void {
   unsaved = true;
   render();
   computerTurn();
+}
+
+/** In explore mode: plays again the move most recently taken back from the position on screen. */
+function redo(): void {
+  if (!explore) return;
+  selection = null;
+  if (redoMove(explore)) scorePosition();
+  render();
 }
 
 const needsChoice = (sel: Selection): boolean => sel.lift.largest.length > 1 && sel.keep === null;
@@ -590,10 +684,10 @@ function moveText({ states, index }: Review): string {
 }
 
 function statusText(): string {
-  if (review && !review.explore) return moveText(review);
+  if (review && !explore) return moveText(review);
   const state = shownState();
   if (state.result) return resultText(state.result);
-  if (!review && isComputerTurn()) return `${NAMES[state.turn]} (computer) is thinking…`;
+  if (!review && !explore && isComputerTurn()) return `${NAMES[state.turn]} (computer) is thinking…`;
   const who = NAMES[state.turn];
   if (phaseOf(state) === 'placement') {
     if (state.moves.length === 2) return `${who}: place a piece. It may not touch your first piece.`;
@@ -612,14 +706,13 @@ function statusText(): string {
 }
 
 function phaseText(): string {
-  if (review?.explore) {
-    const tried = exploreDepth(review.explore);
+  if (explore) {
+    const tried = movesTried(explore);
     return tried === 0 ? 'Explore mode' : `Explore mode · ${tried} ${tried === 1 ? 'move' : 'moves'} tried`;
   }
   if (review) {
-    const mode = review.analysed ? 'Analysis' : 'Saved game';
-    if (review.index === 0) return `${mode} · Start`;
-    return `${mode} · Move ${review.index} of ${review.states.length - 1}`;
+    if (review.index === 0) return 'Saved game · Start';
+    return `Saved game · Move ${review.index} of ${review.states.length - 1}`;
   }
   if (game.result) return 'Game over';
   return phaseOf(game) === 'placement' ? 'Phase 1 · Placing pieces' : 'Phase 2 · Moving pieces';
@@ -656,21 +749,36 @@ function renderPanels(): void {
 
   // Which controls there are depends on the mode: playing, stepping through a saved
   // game, or exploring.
-  const explore = review?.explore ?? null;
   const stepping = review !== null && !explore;
-  for (const id of ['btn-save', 'btn-load', 'btn-new']) byId(id).hidden = review !== null;
-  undoButton.hidden = stepping;
-  undoButton.disabled =
-    selection === null && (explore ? exploreDepth(explore) === 0 : ownMoves() === 0);
-  exploreButton.hidden = !stepping || !review?.analysed;
+  const playing = !review && !explore;
+  const tried = explore ? movesTried(explore) : 0;
+  for (const id of ['btn-save', 'btn-load', 'btn-new']) byId(id).hidden = !playing;
+  // Explore mode has its own Undo and Redo, under the board.
+  undoButton.hidden = !playing;
+  undoButton.disabled = selection === null && ownMoves() === 0;
+  exploreButton.hidden = explore !== null || !canExplore();
   exploreButton.disabled = result !== null;
   byId('btn-exit-explore').hidden = !explore;
-  playHereButton.hidden = !review;
-  playHereButton.disabled = result !== null;
-  byId('eval').hidden = !review?.analysed;
+  playHereButton.hidden = playing;
+  // From a game being played there is nothing to carry on from until a move has been tried.
+  playHereButton.disabled = result !== null || (!review && tried === 0);
+  byId('eval').hidden = !scoring();
+  // In explore mode the bar always shows, so there is nothing to switch.
+  byId('evaluation-switch').hidden = !stepping;
+  evaluationSwitch.checked = review?.evaluation ?? false;
+  // Explore mode's own switch is on view wherever explore mode can be entered, and inside it.
+  byId('explore-evaluation-switch').hidden = !canExplore();
+  exploreEvaluationSwitch.checked = exploreEvaluation;
   byId('stepper').hidden = !stepping;
+  byId('history').hidden = !explore;
+  if (explore) {
+    // How far along the line being looked at: moves tried so far, of those that Redo would reach.
+    historyCounter.textContent = `${tried} / ${tried + movesAhead(explore)}`;
+    historyUndo.disabled = selection === null && !canUndo(explore);
+    historyRedo.disabled = !canRedo(explore);
+  }
   gameScreen.classList.toggle('exploring', explore !== null);
-  toastBox.classList.toggle('raised', stepping);
+  toastBox.classList.toggle('raised', !playing);
   if (review && stepping) {
     const last = review.states.length - 1;
     stepCounter.textContent = `${review.index} / ${last}`;
@@ -683,12 +791,14 @@ function renderPanels(): void {
 
 /** The table of the engine's best next moves, shown beside the board in explore mode. */
 function renderMovesPanel(): void {
-  const explore = review?.explore;
-  movesPanel.hidden = !explore;
-  if (!review || !explore) return;
-  const state = explore.state;
-  const { scores, slot } = scoreSlot(review);
-  const info = scores[slot];
+  const shown = explore !== null && exploreEvaluation;
+  movesPanel.hidden = !shown;
+  engineStatus.hidden = !shown;
+  // Messages appear above whatever is under the board.
+  toastBox.classList.toggle('lifted', shown);
+  if (!explore || !exploreEvaluation) return;
+  const state = explore.at.state;
+  const info = scoreStore()?.get();
   const suggested = suggestions();
   movesTitle.textContent = `Best moves for ${NAMES[state.turn]}`;
   effortButtons.forEach((button, i) => button.setAttribute('aria-pressed', String(i === effort)));
@@ -703,6 +813,13 @@ function renderMovesPanel(): void {
       return row;
     }),
   );
+  // Until the engine has finished at the look-ahead setting chosen (or has proved a win),
+  // the moves listed may still change, and the panel under the board says so.
+  const busy = !state.result && !info?.done;
+  movesPanel.classList.toggle('busy', busy);
+  engineStatus.classList.toggle('busy', busy);
+  if (busy) engineStatusText.textContent = 'Engine calculating best moves…';
+  else engineStatusText.textContent = state.result ? 'The game is over.' : 'Best moves ready.';
   const winner = info?.mate ? NAMES[info.mate > 0 ? 'red' : 'black'] : null;
   if (state.result) movesNote.textContent = 'The game is over.';
   else if (info?.done && winner) movesNote.textContent = `${winner} can force a win.`;
@@ -736,12 +853,11 @@ function scoreNote(info: EngineInfo): string {
   return `${leader} ${lead} · ${depth}`;
 }
 
-/** Shows the engine's score for the position on screen while analysing. */
+/** Shows the engine's score for the position on screen. */
 function renderScore(): void {
-  if (!review?.analysed) return;
+  if (!scoring()) return;
   const result = shownState().result;
-  const { scores, slot } = scoreSlot(review);
-  const info = scores[slot];
+  const info = scoreStore()?.get();
   let share = 0.5;
   if (result) {
     share = result.kind === 'draw' ? 0.5 : result.winner === 'red' ? 1 : 0;
@@ -767,12 +883,27 @@ function hexElement(cell: Hex, className: string, points: string): SVGPolygonEle
   return polygon;
 }
 
-/** While stepping: where the last moved piece came from, and the pieces that move removed. */
-function moveTraces({ states, index }: Review): SVGElement[] {
-  const state = states[index];
-  const move = state.moves[index - 1];
-  if (move?.type !== 'move') return [];
-  const before = states[index - 1];
+/** The position before the last move of a position, worked out once for each. */
+const previousStates = new WeakMap<GameState, GameState>();
+
+function stateBefore(state: GameState): GameState | null {
+  if (state.moves.length === 0) return null;
+  let before = previousStates.get(state);
+  if (!before) {
+    before = replay(state.firstPlayer, state.moves.slice(0, -1));
+    previousStates.set(state, before);
+  }
+  return before;
+}
+
+/**
+ * What the last move left behind, if it moved a piece: an outline where the piece came
+ * from, and, faded, the pieces the move removed. Shown in every mode.
+ */
+function moveTraces(state: GameState): SVGElement[] {
+  const move = state.moves[state.moves.length - 1];
+  const before = move?.type === 'move' ? stateBefore(state) : null;
+  if (move?.type !== 'move' || !before) return [];
   const fromKey = hexKey(move.from);
   const traces: SVGElement[] = [];
   for (const [key, player] of before.board) {
@@ -803,7 +934,8 @@ function renderBoard(): void {
   const hints = selection ? null : (suggestions()?.labels.cells ?? null);
 
   const targets: SVGElement[] = [];
-  const pieces: SVGElement[] = review && !review.explore ? moveTraces(review) : [];
+  // The last move's traces give way while a piece is picked up, which has markings of its own.
+  const pieces: SVGElement[] = selection ? [] : moveTraces(state);
   const outlined: SVGElement[] = [];
 
   // The single starting spot is always outlined: there is nothing else to click on.
@@ -875,8 +1007,12 @@ function render(): void {
 function fitBoard(): void {
   // For a saved game the view covers every cell used during the game, so that
   // stepping through the moves never runs off the screen.
+  const shown = shownState();
   const keys = review ? review.states.flatMap((state) => [...state.board.keys()]) : [];
-  const cells = [...new Set([...keys, ...shownState().board.keys()])]
+  // Pieces the last move removed are still drawn, faded, so they count too.
+  const lastMove = shown.moves[shown.moves.length - 1];
+  if (lastMove?.type === 'move') keys.push(...(stateBefore(shown)?.board.keys() ?? []));
+  const cells = [...new Set([...keys, ...shown.board.keys()])]
     .map(parseHexKey)
     .concat(currentTargets());
   if (cells.length === 0) cells.push({ q: 0, r: 0 });
@@ -997,17 +1133,8 @@ async function loadFile(file: File): Promise<void> {
   }
   // Opening a file leaves the game being played untouched until "Play from here" is
   // pressed, so there is nothing to confirm yet.
-  startReview(loaded, loadPurpose === 'analysis');
-  toast(
-    loadPurpose === 'analysis'
-      ? `Analyzing ${file.name}`
-      : `Loaded ${file.name}. Step back if you like, then press Play from here.`,
-  );
-}
-
-function chooseFile(purpose: 'play' | 'analysis'): void {
-  loadPurpose = purpose;
-  fileInput.click();
+  startReview(loaded);
+  toast(`Loaded ${file.name}. Step through it, explore, or press Play from here.`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1019,14 +1146,13 @@ const onClick = (id: string, handler: () => void): void =>
 onClick('home-continue', continueGame);
 onClick('home-new', () => void newGame());
 onClick('home-computer', () => void newComputerGame());
-onClick('home-load', () => chooseFile('play'));
-onClick('home-analyze', () => chooseFile('analysis'));
+onClick('home-load', () => fileInput.click());
 onClick('brand-home', showHome);
 onClick('btn-home', showHome);
 // "New game" starts the same kind of game as the one being played.
 onClick('btn-new', () => void (computer ? newComputerGame() : newGame()));
 onClick('btn-save', () => void saveGame());
-onClick('btn-load', () => chooseFile('play'));
+onClick('btn-load', () => fileInput.click());
 onClick('step-first', () => stepTo(0));
 onClick('step-back', () => stepTo((review?.index ?? 0) - 1));
 onClick('step-forward', () => stepTo((review?.index ?? 0) + 1));
@@ -1035,6 +1161,8 @@ onClick('btn-explore', enterExplore);
 onClick('btn-exit-explore', exitExplore);
 onClick('btn-play-here', () => void playFromHere());
 onClick('btn-undo', undo);
+onClick('history-undo', undo);
+onClick('history-redo', redo);
 onClick('btn-cancel', undo);
 onClick('zoom-in', () => panZoom.zoomBy(1.3));
 onClick('zoom-out', () => panZoom.zoomBy(1 / 1.3));
@@ -1042,6 +1170,11 @@ onClick('zoom-fit', fitBoard);
 
 showSpotsToggle.checked = showSpots;
 showSpotsToggle.addEventListener('change', () => setShowSpots(showSpotsToggle.checked));
+evaluationSwitch.addEventListener('change', () => setEvaluation(evaluationSwitch.checked));
+exploreEvaluationSwitch.addEventListener('change', () =>
+  setExploreEvaluation(exploreEvaluationSwitch.checked),
+);
+playForm.addEventListener('change', showPlayChoices);
 
 fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0];
@@ -1052,7 +1185,7 @@ fileInput.addEventListener('change', () => {
 
 document.addEventListener('keydown', (event) => {
   if (document.querySelector('dialog[open]')) return;
-  if (review && !review.explore) {
+  if (review && !explore) {
     const steps = new Map([
       ['ArrowLeft', review.index - 1],
       ['ArrowRight', review.index + 1],
@@ -1063,6 +1196,10 @@ document.addEventListener('keydown', (event) => {
     if (target === undefined) return;
     event.preventDefault();
     stepTo(target);
+  } else if (explore && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+    event.preventDefault();
+    if (event.key === 'ArrowLeft') undo();
+    else redo();
   } else if (event.key === 'Escape' && selection) {
     selection = null;
     render();

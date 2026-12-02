@@ -40,12 +40,13 @@ The home page offers:
 - **New game**: two people on one screen; choose who places first.
 - **Play against the computer**: choose your colour, who moves first, and a level.
   Easy looks one turn ahead, Medium three, and Hard thinks for three seconds a move.
-  **Undo** takes back the computer's reply together with your move.
-- **Load saved game**: opens a saved game at its last position. Step back and forward
-  through its moves if you like, then press **Play from here** to carry on from the
-  position shown. Playing on from an earlier position drops the later moves.
-- **Analyze saved game**: step through a saved game move by move with the computer's
-  score, and try out other moves in explore mode (see below).
+  **Undo** takes back the computer's reply together with your move. The game offers
+  explore mode, for practising (see
+  [Training against the computer](#training-against-the-computer)).
+- **Load saved game**: opens a saved game at its start, the empty board. From there
+  you can step forward and back through its moves, switch on the computer's evaluation, try out
+  other moves in explore mode, or press **Play from here** to carry on from the
+  position shown (see [Looking through a saved game](#looking-through-a-saved-game)).
 - **Continue game**: appears when a game is in progress. **Home** in the game's toolbar
   brings you back here without losing it.
 - **Show where pieces can go**: turn this switch off to hide the dashed outlines. You
@@ -65,12 +66,16 @@ The home page offers:
 The panels at the top show whose turn it is and, for each player, how many pieces are
 still to be placed, how many are on the board, and how many have been removed. The
 pieces still to be placed are also drawn as a small tray of hexagons that empties as
-they are used. A white dot marks the piece played last.
+they are used. A white dot marks the piece played last. When that move picked a piece
+up and put it elsewhere, a dashed outline in the piece's colour shows where it came
+from, and any pieces the move removed stay on the board, faded, until the next move.
+This is the same in every mode, and it applies to the computer's moves too.
 
-## Analysis mode
+## Looking through a saved game
 
-**Analyze saved game** opens a saved game, finished or not, for review, starting from
-the empty board. The buttons under the board walk through the game:
+**Load saved game** opens a saved game, finished or not, at its start: the empty board.
+The buttons under the board walk through the game, and the last one (or the `End` key)
+jumps to where the game was saved, to carry on from there:
 
 | Button | Keyboard      | Goes to             |
 | ------ | ------------- | ------------------- |
@@ -79,13 +84,19 @@ the empty board. The buttons under the board walk through the game:
 | ▶      | `Right arrow` | Next move           |
 | ⏭      | `End`         | End of the game     |
 
-The status line says what the move was. For a move in the second phase, a dashed
-outline shows where the piece came from and any pieces that move removed are shown
-faded. Panning and zooming work as usual. A game you were playing is kept while you
-analyze another one: go **Home**, then **Continue game**.
+The status line says what the move was. As in play, for a move in the second phase a
+dashed outline shows where the piece came from and any pieces that move removed are
+shown faded. Panning and zooming work as usual. A game you were playing is kept while you
+look through another one: go **Home**, then **Continue game**.
 
-Under the player panels the computer scores the position, thinking for up to two
-seconds and first looking for forced wins (see [Forced wins](#forced-wins)):
+### Evaluation
+
+The **Evaluation** switch in the toolbar turns the computer's score for the position
+on and off. It is off each time a game is loaded, so that a game you only mean to carry
+on is not given away, and nothing is worked out while it is off. Switched on, a bar
+appears under the player panels and the computer scores each position you step to,
+thinking for up to two seconds and first looking for forced wins (see
+[Forced wins](#forced-wins)):
 
 - **Positive means red is ahead, negative means black is ahead**, and 0.0 is level.
   The number is on a winning-odds scale: +1.0 is odds of about 2.7 to 1 (a 73% chance)
@@ -100,11 +111,30 @@ the computer did not have time to find gets no "M".
 
 ### Explore mode
 
-**Explore** (in the toolbar while analyzing) lets you try out moves from the position
-shown. The board turns light grey, and you play moves for both colours in turn under
-the normal rules. The score keeps updating for each position you reach.
+**Explore** (in the toolbar) lets you try out moves from the position shown. The board
+turns light grey, and you play moves for both colours in turn under the normal rules.
 
-- **Undo** takes back the moves you tried, one at a time.
+Explore mode has its own switch, **Explore evaluation**, next to the Explore button. It
+is there before you enter explore mode and while you are in it, starts switched on, and
+keeps its setting until the page is closed. It is separate from the **Evaluation**
+switch, which only covers stepping through the saved game.
+
+- **On:** the evaluation bar shows and keeps updating for each position you reach, and
+  the computer's best next moves are listed and marked on the board (see below).
+- **Off:** neither appears and the computer works nothing out, so you can try moves
+  unaided. Undo and Redo work the same.
+
+- **Undo** and **Redo**, under the board, step back and forward through the moves you
+  tried (the left and right arrow keys do the same). The counter between them, such as
+  `2 / 5`, says how many moves along the current line you are and how long that line is.
+  - Undo goes back no further than the position you entered explore mode from.
+  - Redo plays again the move you last took back, and repeated redos retrace a whole
+    chain of undos.
+  - Nothing you try is lost. If you undo and then play a different move, that starts a
+    new branch beside the old one. From a position with several branches, Redo follows
+    the one you visited most recently, and playing a move you tried before takes you
+    back into its branch with everything you tried after it.
+  - Positions you return to show their ranking straight away, without thinking again.
 - **Exit explore mode** returns to the position of the saved game you started from.
 
 A panel on the left lists the computer's best next moves (up to four) for the player
@@ -134,8 +164,11 @@ each position. More time lets it look more turns ahead:
 | Medium    | up to 15 seconds |
 | High      | up to 1 minute   |
 
-The table and the labels update while it thinks, and it stops early if it finds a
-forced win. Raising the setting makes it think again about the position on screen;
+The table and the labels update while it thinks, so the moves listed can change. For
+as long as it is still thinking, a panel under the board is filled in and says
+**Engine calculating best moves…** in large letters, and the table is greyed. When it
+has finished at the setting chosen, the panel goes quiet ("Best moves ready.") and the
+table returns to normal. It stops early if it finds a forced win. Raising the setting makes it think again about the position on screen;
 lowering it keeps what it already worked out. Each extra turn of look-ahead costs
 several times more thinking, so the higher settings add a turn or two, not many.
 
@@ -147,12 +180,36 @@ The labels disappear while you have a piece picked up. Ranking several moves cos
 time, so in the moving phase the computer looks fewer turns ahead here than it does
 when choosing a single move.
 
+### Training against the computer
+
+A game against the computer has an **Explore** button in the toolbar. Two-player games
+do not.
+
+- **Explore** opens explore mode from the position on the board, exactly as from a
+  saved game: you play moves for both colours, the score bar appears, the panel ranks the
+  best next moves, and the computer does not move. You can enter it on the computer's
+  turn too; its move then waits until you leave. The **Explore evaluation** switch
+  beside the button turns the score bar and the ranking off, for trying moves unaided.
+- **Exit explore mode** returns to the game as it was, and the score bar goes away
+  again: the game itself is played without it.
+- **Play from here** carries the game on from the moves you tried. It asks who to play
+  against, offering the computer with the same colour and level first; you can change
+  those, or carry on against another person. It is available once you have tried a
+  move.
+
 ### Play from here
 
 **Play from here** starts a real game from the position on screen: from a move of the
-saved game or from a line you tried in explore mode. If the saved game was against the
-computer, the new game is too. It replaces any game you were playing, after asking if
-that game has unsaved moves.
+saved game or from a line you tried in explore mode. It first asks who you want to
+play:
+
+- **Another person**: a two-player game on this screen.
+- **The computer**: choose your colour and the level. The dialog says whose move it is;
+  if that is the computer's colour, it moves straight away.
+
+The dialog starts from what the game was: a game saved against the computer offers the
+computer again, with the same colours and level. Starting replaces any game you were
+playing, and the dialog warns you if that game has unsaved moves.
 
 ## The computer player
 
@@ -319,7 +376,7 @@ npm run compare -- h m     # Hard against Medium
 The report gives, for each phase, how often the levels disagreed and which move the
 referee preferred. The "chance" column is how likely a split at least that uneven would
 be if neither level were better (a sign test): below 0.05 is a clear result. The
-positions where they disagreed are saved in `comparisons/`, to open with **Analyze
+positions where they disagreed are saved in `comparisons/`, to open with **Load
 saved game**. A run takes about 10 minutes.
 
 The referee is the same engine thinking longer, so it can tell a deeper search from a
@@ -398,6 +455,7 @@ src/save.ts          saved-game format
 src/levels.ts        how long each level thinks, with which weights and search
 src/panzoom.ts       drag, wheel and pinch handling
 src/main.ts          the user interface
+src/exploreTree.ts   the moves tried in explore mode, kept as a tree for Undo and Redo
 src/engineClient.ts  runs the engine in background threads of the page
 src/engine/          the computer player: fast board, search, threads, forced wins, scoring
 src/index.html       page template

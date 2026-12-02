@@ -6,7 +6,7 @@
 //
 // Levels: e, m, h (or easy, medium, hard). Options: --positions N (default 300),
 // --referee-ms N (default 10000), --seed N, --workers N. The positions where the levels
-// disagree are saved in comparisons/, to open with "Analyze saved game".
+// disagree are saved in comparisons/, to open with "Load saved game".
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
