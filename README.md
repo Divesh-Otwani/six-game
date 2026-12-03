@@ -155,12 +155,11 @@ red is ahead, below 0 black. So red's best move is the one with the highest scor
 black's best move the one with the lowest; either way the best move is listed first,
 and its score is the one shown on the bar.
 
-A panel under the evaluation bar shows the [engine depth](#engine-depth) and says how
-many turns ahead that looks. Entered from a saved game, explore mode uses the depth
-set there and just names it, such as **Medium Depth**; it cannot be changed inside.
-Entered from a game against the computer, which has no other place to set it, the
-panel has the three depth buttons instead, and choosing one evaluates the position on
-screen at that depth.
+A panel under the evaluation bar has the three [engine depth](#engine-depth) buttons
+and says how many turns ahead the chosen one looks. Choosing one evaluates the position
+on screen at that depth. It is the same setting as on the saved-game screen, so explore
+mode starts at the depth set there, and a depth chosen in explore mode stays after you
+leave it.
 
 The table and the labels update while the computer thinks, so the moves listed can
 change. For as long as it is still thinking, a panel under the board is filled in and
@@ -176,7 +175,8 @@ The labels disappear while you have a piece picked up.
 
 ### Engine depth
 
-A saved game has a panel under the evaluation bar with three buttons, **Low Depth**,
+While its **Evaluation** switch is on, a saved game has a panel under the evaluation
+bar with three buttons, **Low Depth**,
 **Medium Depth** and **High Depth**, which set how many turns ahead the computer looks
 when it evaluates a position; the one in use is black. On the left the panel spells the
 setting out for the position on screen, for example "Looks 10 turns ahead", and on the
@@ -198,9 +198,10 @@ position at High can take much longer.)
   a set look-ahead, the four best moves ranked, and nothing remembered from earlier
   searches. So a position gets the same score in both, and the same score each time you
   come back to it.
-- **The setting is chosen on the saved-game screen**, and explore mode entered from
-  there uses whatever is set. Explore mode entered from a game against the computer has
-  the same buttons itself. The setting starts at Low and is kept until the page is closed.
+- **There is one setting, with the same buttons in both places**: on the saved-game
+  screen while the Evaluation switch is on, and in explore mode while the Explore
+  evaluation switch is on. Changing it in either changes it for both. It starts at Low
+  and is kept until the page is closed.
 - **Results are remembered for each setting.** Switching to another depth works the
   position out at that depth; switching back shows the earlier result at once.
 - **It takes as long as it takes.** A search that has not reached its depth after two

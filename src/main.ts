@@ -98,7 +98,6 @@ const engineStatus = byId('engine-status');
 const engineStatusText = byId('engine-status-text');
 const depthPanel = byId('depth-panel');
 const depthExplained = byId('depth-explained');
-const depthName = byId('depth-name');
 const depthThinking = byId('depth-thinking');
 const depthButtons = EVALUATION_DEPTHS.map(({ name, placing, moving }, index) => {
   const button = document.createElement('button');
@@ -793,17 +792,10 @@ function renderPanels(): void {
     stepButtons.first.disabled = stepButtons.back.disabled = review.index === 0;
     stepButtons.forward.disabled = stepButtons.last.disabled = review.index === last;
   }
-  // The depth panel. With a saved game it has the buttons that choose the depth (explore
-  // mode uses it too, so they are there whether or not the evaluation is switched on).
-  // In explore mode it is there while explore mode evaluates: with just the name of the
-  // depth when entered from a saved game, where the depth was chosen beforehand, and
-  // with the buttons when entered from a game against the computer, which has no other
-  // place to choose it.
-  const chooseDepth = stepping || (explore !== null && !review);
-  depthPanel.hidden = !(stepping || (explore !== null && exploreEvaluation));
-  byId('depth-buttons').hidden = !chooseDepth;
-  depthName.hidden = chooseDepth;
-  depthName.textContent = `${EVALUATION_DEPTHS[depthSetting].name} Depth`;
+  // The depth panel goes with the evaluation bar: it is there only while positions are
+  // being evaluated. It is the same panel with a saved game and in explore mode, and the
+  // depth chosen in one stays in the other.
+  depthPanel.hidden = !scoring();
   depthExplained.textContent = `Looks ${turns(targetDepth(state))} ahead`;
   depthButtons.forEach((button, i) => button.setAttribute('aria-pressed', String(i === depthSetting)));
   renderScore();

@@ -667,13 +667,8 @@ body {
   outline-offset: 2px;
 }
 
-.depth-buttons,
-.depth-name {
+.depth-buttons {
   grid-column: 2;
-}
-
-.depth-name {
-  text-align: center;
 }
 
 /* On the right, while a saved game's position is being evaluated. Its place is kept
@@ -1064,13 +1059,9 @@ dialog p {
     grid-row: 1;
   }
 
-  .depth-buttons,
-  .depth-name {
+  .depth-buttons {
     grid-column: 1 / -1;
     grid-row: 2;
-  }
-
-  .depth-buttons {
     justify-content: center;
   }
 
