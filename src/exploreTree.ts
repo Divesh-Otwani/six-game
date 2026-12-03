@@ -16,10 +16,8 @@ export interface ExploreNode {
   readonly children: ExploreNode[];
   /** Where Redo goes: the continuation most recently played or stepped into. */
   next: ExploreNode | null;
-  /** The engine's latest report on this position, once it has been asked. */
-  report?: EngineInfo;
-  /** The look-ahead setting that report was made with, or -1. */
-  effort: number;
+  /** The engine's latest report on this position at each depth setting, once it has been asked. */
+  reports: (EngineInfo | undefined)[];
 }
 
 export interface ExploreTree {
@@ -34,7 +32,7 @@ const node = (state: GameState, parent: ExploreNode | null): ExploreNode => ({
   parent,
   children: [],
   next: null,
-  effort: -1,
+  reports: [],
 });
 
 export function startTree(state: GameState): ExploreTree {

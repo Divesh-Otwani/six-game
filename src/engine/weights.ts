@@ -21,14 +21,27 @@ export const FEATURE_NAMES: readonly string[] = [
   'their pieces that hold the board together',
   'most of their pieces I could cut off in one move',
   'most of my pieces they could cut off in one move',
+  // Shapes one piece short of a threat, and how they overlap: see EngineBoard.fourAt.
+  'cells where I would make five of two shapes at once (up to 3)',
+  'cells where they would make five of two shapes at once (up to 3)',
+  'cells where I would make five of a shape (up to 6)',
+  'cells where they would make five of a shape (up to 6)',
+  // Single pieces that the other player can remove: see EngineBoard.hanging.
+  'my single pieces hanging on one of their pieces',
+  'their single pieces hanging on one of my pieces',
   // The constant term, which train/fit.ts expects last.
   'having the move',
 ];
 export const FEATURE_COUNT = FEATURE_NAMES.length;
 
-/** Where the four board-structure features start, and the constant term. */
+/** Where the groups of later features start, and the constant term. */
 const STRUCTURE = 34;
+const FOURS = 38;
+const HANGING = 42;
 const CONSTANT = FEATURE_COUNT - 1;
+/** The limits on the counts of cells that make five of two shapes, and of one. */
+const FORK_LIMIT = 3;
+const FOUR_LIMIT = 6;
 
 /** The trained data, as stored in trained/weights.json. Scores are in hundredths. */
 export interface WeightsFile {
@@ -55,9 +68,9 @@ export interface Weights {
 export function startingWeights(): WeightsFile {
   const open = (values: number[], sign: number) =>
     SHAPES.flatMap(() => values.map((value) => sign * value));
-  // Then the threat cells and piece counts; the board-structure features are left for
-  // training to weigh; and the constant.
-  const structure = [0, 0, 0, 0];
+  // Then the threat cells and piece counts; the later features (board structure, shapes
+  // of four, hanging pieces) are left for training to weigh; and the constant.
+  const structure = new Array<number>(CONSTANT - STRUCTURE).fill(0);
   return {
     format: 'six-engine-weights',
     version: 1,
@@ -117,6 +130,7 @@ export function toWeights(file: WeightsFile): Weights {
 }
 
 const structure = new Int32Array(4);
+const hanging = new Int32Array(2);
 
 /** Fills `out` with the feature counts of the position, for the player about to move. */
 export function extractFeatures(board: EngineBoard, out: Int16Array | number[]): void {
@@ -136,6 +150,13 @@ export function extractFeatures(board: EngineBoard, out: Int16Array | number[]):
   out[33] = moving ? board.count[1 - me] : 0;
   board.structure(structure);
   for (let k = 0; k < 4; k++) out[STRUCTURE + k] = structure[k];
+  out[FOURS] = Math.min(board.forkCells[me], FORK_LIMIT);
+  out[FOURS + 1] = Math.min(board.forkCells[1 - me], FORK_LIMIT);
+  out[FOURS + 2] = Math.min(board.fourCells[me], FOUR_LIMIT);
+  out[FOURS + 3] = Math.min(board.fourCells[1 - me], FOUR_LIMIT);
+  board.hanging(hanging);
+  out[HANGING] = hanging[0];
+  out[HANGING + 1] = hanging[1];
   out[CONSTANT] = 1;
 }
 
@@ -160,6 +181,15 @@ export function evaluate(board: EngineBoard, weights: Weights): number {
   if (w[STRUCTURE] | w[STRUCTURE + 1] | w[STRUCTURE + 2] | w[STRUCTURE + 3]) {
     board.structure(structure);
     for (let k = 0; k < 4; k++) score += w[STRUCTURE + k] * structure[k];
+  }
+  score += w[FOURS] * Math.min(board.forkCells[me], FORK_LIMIT);
+  score += w[FOURS + 1] * Math.min(board.forkCells[1 - me], FORK_LIMIT);
+  score += w[FOURS + 2] * Math.min(board.fourCells[me], FOUR_LIMIT);
+  score += w[FOURS + 3] * Math.min(board.fourCells[1 - me], FOUR_LIMIT);
+  // Likewise, the hanging pieces are only counted when they have a weight.
+  if (w[HANGING] | w[HANGING + 1]) {
+    board.hanging(hanging);
+    score += w[HANGING] * hanging[0] + w[HANGING + 1] * hanging[1];
   }
   return score;
 }

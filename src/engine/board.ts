@@ -42,12 +42,15 @@ const WINDOW_OFFSET = new Int32Array(36);
 /** The 36 windows containing cell c have ids c * 6 + CONTAINING[j]. */
 const CONTAINING = new Int32Array(36);
 const CONTAINING_SHAPE = new Uint8Array(36);
+/** For the same 36 windows: where their cells start in WINDOW_OFFSET. */
+const CONTAINING_BASE = new Uint8Array(36);
 for (let type = 0, j = 0; type < 6; type++) {
   for (let i = 0; i < 6; i++, j++) {
     const offset = WINDOW_CELLS[type][i];
     WINDOW_OFFSET[type * 6 + i] = offset;
     CONTAINING[j] = type - offset * 6;
     CONTAINING_SHAPE[j] = WINDOW_SHAPE[type];
+    CONTAINING_BASE[j] = type * 6;
   }
 }
 
@@ -110,6 +113,15 @@ export class EngineBoard {
   readonly threatAt = new Uint8Array(2 * CELLS);
   /** Number of distinct cells where each player would complete a shape. */
   readonly threatCells = new Int32Array(2);
+  /**
+   * fourAt[player * CELLS + cell]: for an empty cell, the player's open windows holding
+   * four of their pieces that include it. A piece there would make five of each.
+   */
+  readonly fourAt = new Uint8Array(2 * CELLS);
+  /** Number of distinct cells where each player would make five of a shape. */
+  readonly fourCells = new Int32Array(2);
+  /** Number of distinct cells where each player would make five of two or more shapes at once. */
+  readonly forkCells = new Int32Array(2);
   /** Cells of each player's pieces: list[player * 32 + i] for i < count[player]. */
   readonly list = new Int16Array(2 * LIST_SLOTS);
   readonly count = new Int32Array(2);
@@ -190,6 +202,9 @@ export class EngineBoard {
     this.hist.fill(0);
     this.threatAt.fill(0);
     this.threatCells.fill(0);
+    this.fourAt.fill(0);
+    this.fourCells.fill(0);
+    this.forkCells.fill(0);
     this.count.fill(0);
     this.reserve[0] = this.reserve[1] = 21;
     this.stm = 0;
@@ -233,12 +248,17 @@ export class EngineBoard {
   // -------------------------------------------------------------------------
   // Adding and removing single pieces, keeping every running total up to date.
 
-  private emptyCellOf(window: number, except: number): number {
-    const anchor = Math.floor(window / 6);
-    const base = (window % 6) * 6;
+  /**
+   * The empty cell, other than `except`, of the `j`-th of the windows containing `cell`
+   * (there must be one).
+   */
+  private emptyCellOf(cell: number, j: number, except: number): number {
+    const cells = this.cells;
+    const anchor = cell - WINDOW_OFFSET[j];
+    const base = CONTAINING_BASE[j];
     for (let i = 0; i < 6; i++) {
-      const cell = anchor + WINDOW_OFFSET[base + i];
-      if (this.cells[cell] === 0 && cell !== except) return cell;
+      const other = anchor + WINDOW_OFFSET[base + i];
+      if (cells[other] === 0 && other !== except) return other;
     }
     throw new Error('window has no empty cell');
   }
@@ -249,6 +269,35 @@ export class EngineBoard {
 
   private removeThreat(player: number, cell: number): void {
     if (--this.threatAt[player * CELLS + cell] === 0) this.threatCells[player]--;
+  }
+
+  /** A window of the player's now holds four pieces: counts it for the empty cell `cell`. */
+  private addFour(player: number, cell: number): void {
+    const count = ++this.fourAt[player * CELLS + cell];
+    if (count === 1) this.fourCells[player]++;
+    else if (count === 2) this.forkCells[player]++;
+  }
+
+  private removeFour(player: number, cell: number): void {
+    const count = this.fourAt[player * CELLS + cell]--;
+    if (count === 1) this.fourCells[player]--;
+    else if (count === 2) this.forkCells[player]--;
+  }
+
+  /**
+   * Counts (`delta` 1) or uncounts (-1) a window of four for each of its empty cells but
+   * `cell`. The window is the `j`-th of those containing `cell`.
+   */
+  private changeFours(player: number, cell: number, j: number, delta: number): void {
+    const cells = this.cells;
+    const anchor = cell - WINDOW_OFFSET[j];
+    const base = CONTAINING_BASE[j];
+    for (let i = 0; i < 6; i++) {
+      const other = anchor + WINDOW_OFFSET[base + i];
+      if (cells[other] !== 0 || other === cell) continue;
+      if (delta > 0) this.addFour(player, other);
+      else this.removeFour(player, other);
+    }
   }
 
   add(cell: number, player: number): void {
@@ -275,12 +324,22 @@ export class EngineBoard {
         const h = player * 21 + shape + own;
         if (own > 0) hist[h]--;
         hist[h + 1]++;
-        if (own === 4) this.addThreat(player, this.emptyCellOf(window, -1));
-        else if (own === 5) this.removeThreat(player, cell);
+        if (own === 3) {
+          this.changeFours(player, cell, j, 1);
+        } else if (own === 4) {
+          // The window of four, which counted for this cell and one other, becomes a threat.
+          const last = this.emptyCellOf(cell, j, -1);
+          this.removeFour(player, cell);
+          this.removeFour(player, last);
+          this.addThreat(player, last);
+        } else if (own === 5) this.removeThreat(player, cell);
       } else if (own === 0) {
         // The window was still open for the opponent and is now blocked.
         hist[other * 21 + shape + opp]--;
-        if (opp === 5) this.removeThreat(other, cell);
+        if (opp === 4) {
+          this.removeFour(other, cell);
+          this.removeFour(other, this.emptyCellOf(cell, j, -1));
+        } else if (opp === 5) this.removeThreat(other, cell);
       }
     }
   }
@@ -312,11 +371,45 @@ export class EngineBoard {
         hist[h]--;
         if (own > 1) hist[h - 1]++;
         if (own === 6) this.addThreat(player, cell);
-        else if (own === 5) this.removeThreat(player, this.emptyCellOf(window, cell));
+        else if (own === 5) {
+          // The threat becomes a window of four again, counting for this cell and one other.
+          const last = this.emptyCellOf(cell, j, cell);
+          this.removeThreat(player, last);
+          this.addFour(player, cell);
+          this.addFour(player, last);
+        } else if (own === 4) this.changeFours(player, cell, j, -1);
       } else if (own === 1) {
         // The opponent's window is open again.
         hist[other * 21 + shape + opp]++;
-        if (opp === 5) this.addThreat(other, cell);
+        if (opp === 4) {
+          this.addFour(other, cell);
+          this.addFour(other, this.emptyCellOf(cell, j, cell));
+        } else if (opp === 5) this.addThreat(other, cell);
+      }
+    }
+  }
+
+  /**
+   * Fills `out` with the single pieces that hang on one piece of the other player's: mine
+   * on theirs, then theirs on mine, from the side to move's point of view. Such a piece
+   * touches nothing else, so it is removed if the other player picks up the piece it hangs on.
+   */
+  hanging(out: Int32Array | number[]): void {
+    const cells = this.cells;
+    const adj = this.adj;
+    const me = this.stm;
+    out[0] = out[1] = 0;
+    for (let player = 0; player < 2; player++) {
+      const base = player * LIST_SLOTS;
+      for (let i = this.count[player] - 1; i >= 0; i--) {
+        const cell = this.list[base + i];
+        if (adj[cell] !== 1) continue;
+        for (let k = 0; k < 6; k++) {
+          const owner = cells[cell + NEIGHBORS[k]];
+          if (owner === 0) continue;
+          if (owner !== player + 1) out[player === me ? 0 : 1]++;
+          break;
+        }
       }
     }
   }

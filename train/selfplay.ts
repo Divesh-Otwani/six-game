@@ -185,24 +185,23 @@ export function playTrainingGame(
 }
 
 /**
- * Plays one game between two engines from a random opening. `first` (0 or 1) says which
- * engine plays red. Returns 1 if engine 0 won, 0 if engine 1 won, 0.5 for a draw.
+ * Plays one game between two engines from an opening (a list of moves from the empty
+ * board). `first` (0 or 1) says which engine plays red. Returns 1 if engine 0 won, 0 if
+ * engine 1 won, 0.5 for a draw.
  */
 export function playMatchGame(
   engines: [Searcher, Searcher],
   first: number,
   board: EngineBoard,
-  openingSeed: number,
-  openingTurns: number,
+  opening: readonly number[],
   options: PlayOptions,
 ): number {
   board.reset();
-  const rand = seededRandom(openingSeed);
   let movingTurns = 0;
   for (let turns = 0; ; turns++) {
     let move: number;
-    if (turns < openingTurns) {
-      move = randomMove(board, rand);
+    if (turns < opening.length) {
+      move = opening[turns];
     } else {
       const engine = engines[board.stm === 0 ? first : 1 - first];
       const limits = options.timeMs ? { timeMs: options.timeMs } : { maxDepth: depthFor(board, options) };

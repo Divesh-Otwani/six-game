@@ -57,6 +57,9 @@ const snapshot = (board: EngineBoard) => ({
   hist: board.hist.slice(),
   threatAt: board.threatAt.slice(),
   threatCells: board.threatCells.slice(),
+  fourAt: board.fourAt.slice(),
+  fourCells: board.fourCells.slice(),
+  forkCells: board.forkCells.slice(),
   count: board.count.slice(),
   reserve: board.reserve.slice(),
   hash: [board.hashLo, board.hashHi, board.stm],
@@ -121,13 +124,70 @@ function expectedStructure(state: GameState): number[] {
   return [cuts[me], cuts[them], gains[me], gains[them]];
 }
 
+/** The six cells of every kind of winning shape, as offsets from an anchor cell. */
+const SHAPES: readonly (readonly Cell[])[] = [
+  [0, 1, 2, 3, 4, 5].map((k): Cell => [k, 0]),
+  [0, 1, 2, 3, 4, 5].map((k): Cell => [0, k]),
+  [0, 1, 2, 3, 4, 5].map((k): Cell => [k, -k]),
+  [[0, 0], [1, 0], [2, 0], [0, 1], [1, 1], [0, 2]],
+  [[0, 0], [-1, 0], [-2, 0], [0, -1], [-1, -1], [0, -2]],
+  [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]],
+];
+
+/**
+ * For red and black: how many empty cells lie in at least one, and in at least two, shapes
+ * holding four of the player's pieces and none of the opponent's. Worked out from scratch.
+ */
+function shapesOfFour(state: GameState): { fourCells: number[]; forkCells: number[] } {
+  const hexes = [...state.board.keys()].map(parseHexKey);
+  const qs = hexes.map((h) => h.q);
+  const rs = hexes.map((h) => h.r);
+  const fourCells = [0, 0];
+  const forkCells = [0, 0];
+  (['red', 'black'] as const).forEach((player, index) => {
+    const uses = new Map<string, number>();
+    for (let q = Math.min(...qs) - 6; q <= Math.max(...qs) + 6; q++) {
+      for (let r = Math.min(...rs) - 6; r <= Math.max(...rs) + 6; r++) {
+        for (const shape of SHAPES) {
+          const owners = shape.map(([dq, dr]) => state.board.get(`${q + dq},${r + dr}`));
+          if (owners.filter((owner) => owner === player).length !== 4) continue;
+          if (owners.some((owner) => owner !== undefined && owner !== player)) continue;
+          shape.forEach(([dq, dr], i) => {
+            const key = `${q + dq},${r + dr}`;
+            if (owners[i] === undefined) uses.set(key, (uses.get(key) ?? 0) + 1);
+          });
+        }
+      }
+    }
+    fourCells[index] = uses.size;
+    forkCells[index] = [...uses.values()].filter((count) => count >= 2).length;
+  });
+  return { fourCells, forkCells };
+}
+
+/** Single pieces touching only one piece, the other player's: the player to move's, then the other's. */
+function hangingPieces(state: GameState): number[] {
+  const counts = [0, 0];
+  for (const [key, owner] of state.board) {
+    const touching = neighborsOf(parseHexKey(key)).map((n) => state.board.get(hexKey(n))).filter(Boolean);
+    if (touching.length === 1 && touching[0] !== owner) counts[owner === state.turn ? 0 : 1]++;
+  }
+  return counts;
+}
+
 /** Plays a game with random moves, checking the engine's board against the rules at every turn. */
-function checkRandomGame(start: GameState, seed: number, maxMoves: number): { moves: number; removed: number } {
+function checkRandomGame(
+  start: GameState,
+  seed: number,
+  maxMoves: number,
+): { moves: number; removed: number; forks: number; hung: number } {
   const rand = random(seed);
   const moveBuf = new Float64Array(MAX_MOVES);
   const gainBuf = new Int8Array(MAX_MOVES);
   let state = start;
   let removed = 0;
+  let forks = 0;
+  let hung = 0;
   let played = 0;
   for (; played < maxMoves && !state.result; played++) {
     const legal = legalMoves(state);
@@ -170,11 +230,20 @@ function checkRandomGame(start: GameState, seed: number, maxMoves: number): { mo
     // The running totals must match a board built from scratch, before and after undoing.
     assert.deepEqual(snapshot(board).hist, snapshot(EngineBoard.fromState(next)).hist, 'shape counts after the move');
     assert.deepEqual(snapshot(board).threatCells, snapshot(EngineBoard.fromState(next)).threatCells, 'threats after the move');
+    // And the counts kept for the scoring formula must match ones worked out the slow way.
+    const slow = shapesOfFour(next);
+    assert.deepEqual([...board.fourCells], slow.fourCells, `cells that make five, after ${name}`);
+    assert.deepEqual([...board.forkCells], slow.forkCells, `cells that make five twice, after ${name}`);
+    const hanging = [0, 0];
+    board.hanging(hanging);
+    assert.deepEqual(hanging, hangingPieces(next), `hanging pieces after ${name}`);
+    forks += slow.forkCells[0] + slow.forkCells[1];
+    hung += hanging[0] + hanging[1];
     board.unmake();
     assert.deepEqual(snapshot(board), before, `undo of ${name}`);
     state = next;
   }
-  return { moves: played, removed };
+  return { moves: played, removed, forks, hung };
 }
 
 /** Opponent pieces removed minus own pieces removed by the move from `before` to `after`. */
@@ -189,10 +258,14 @@ function gainFor(before: GameState, after: GameState): number {
 test('the engine board agrees with the rules on random games', () => {
   let movingPhaseMoves = 0;
   let removed = 0;
+  let forks = 0;
+  let hung = 0;
   for (let seed = 1; seed <= 6; seed++) {
     const stats = checkRandomGame(createGame(seed % 2 ? 'red' : 'black'), seed, 42 + 30);
     movingPhaseMoves += Math.max(0, stats.moves - 42);
     removed += stats.removed;
+    forks += stats.forks;
+    hung += stats.hung;
   }
   // A long thin board splits often, including into equal halves.
   let line = createGame('red');
@@ -201,6 +274,8 @@ test('the engine board agrees with the rules on random games', () => {
 
   assert.ok(movingPhaseMoves > 100, `moving phase was exercised (${movingPhaseMoves} moves)`);
   assert.ok(removed > 20, `captures were exercised (${removed} pieces)`);
+  assert.ok(forks > 20, `cells that make five twice were exercised (${forks})`);
+  assert.ok(hung > 20, `hanging pieces were exercised (${hung})`);
 });
 
 const at = (q: number, r: number): Hex => ({ q, r });
@@ -266,6 +341,18 @@ test('the engine ranks several next moves, best first for the player to move', (
   );
 
   assert.equal(think(position(red, black, 'red'), { maxDepth: 2 }).lines.length, 1);
+});
+
+test('a fresh search gives a position the same result whatever was searched before', () => {
+  const quiet = position([[0, 0], [1, 0], [3, 1], [2, -1]], [[0, 1], [1, 1], [2, 0], [3, 0]], 'red');
+  const other = position([[0, 0], [2, 0], [2, 1]], [[1, 0], [1, 1], [0, 2]], 'black');
+  const limits = { maxDepth: 7, lines: 4, forcing: true, fresh: true };
+  const first = think(quiet, limits);
+  assert.equal(first.depth, 7);
+  assert.equal(first.lines.length, 4);
+  think(other, limits);
+  think(quiet, { maxDepth: 9 });
+  assert.deepEqual(think(quiet, limits), first);
 });
 
 test('in the moving phase the engine plays legal moves and takes a win', () => {

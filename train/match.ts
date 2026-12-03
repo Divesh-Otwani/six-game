@@ -9,11 +9,11 @@
 
 import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { Worker } from 'node:worker_threads';
 import { startingWeights, toWeights } from '../src/engine/weights.ts';
 import type { WeightsFile } from '../src/engine/weights.ts';
 import { DEFAULT_PLAY } from './selfplay.ts';
-import type { Job, JobResult } from './worker.ts';
+import { distinctOpenings, matchScore, playOpenings } from './openings.ts';
+import { Pool } from './pool.ts';
 
 const files: string[] = [];
 const numbers = {
@@ -47,45 +47,16 @@ const options = {
   moveDepth: numbers['move-depth'],
   timeMs: numbers.ms || undefined,
 };
-// Timed games need a core each, so then there are no more threads than workers.
-const share = Math.max(1, Math.ceil(numbers.openings / (numbers.workers * (options.timeMs ? 1 : 2))));
-const results: Promise<JobResult>[] = [];
-const workers: Worker[] = [];
-for (let done = 0; done < numbers.openings; done += share) {
-  const worker = new Worker(new URL('./worker.ts', import.meta.url));
-  workers.push(worker);
-  const job: Job = {
-    kind: 'match',
-    candidate: first,
-    best: second,
-    openings: Math.min(share, numbers.openings - done),
-    openingTurns: 4,
-    seed: 900_000 + done,
-    options,
-  };
-  results.push(
-    new Promise((resolve, reject) => {
-      worker.once('message', resolve);
-      worker.once('error', reject);
-      worker.postMessage(job);
-    }),
-  );
-}
-
-let games = 0;
-let points = 0;
-for (const result of await Promise.all(results)) {
-  if (result.kind !== 'match') continue;
-  games += result.games;
-  points += result.points;
-}
-await Promise.all(workers.map((worker) => worker.terminate()));
-const share1 = points / games;
-const margin = 1.96 * Math.sqrt((share1 * (1 - share1)) / games);
+// Timed games need a core each, so then there are no more jobs than workers.
+const pool = new Pool(numbers.workers);
+const openings = distinctOpenings(numbers.openings, 900_000);
+const pairs = await playOpenings(pool, first, second, openings, options, numbers.workers * (options.timeMs ? 1 : 4));
+await pool.close();
+const { games, share, error } = matchScore(pairs);
 const thinking = options.timeMs
   ? `thinking ${options.timeMs} ms a move`
   : `looking ${options.placeDepth} turns ahead while placing and ${options.moveDepth} while moving`;
 console.log(
-  `${names[0]} scored ${(100 * share1).toFixed(1)}% against ${names[1]} ` +
-    `over ${games} games (give or take ${(100 * margin).toFixed(1)}%), ${thinking}.`,
+  `${names[0]} scored ${(100 * share).toFixed(1)}% against ${names[1]} ` +
+    `over ${games} games (give or take ${(100 * 1.96 * error).toFixed(1)}%), ${thinking}.`,
 );

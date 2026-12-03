@@ -106,13 +106,19 @@
     <div id="eval-note" class="eval-note"></div>
   </section>
 
+  <section id="depth-panel" class="depth-panel" hidden>
+    <div id="depth-explained" class="depth-explained"></div>
+    <div id="depth-buttons" class="depth-buttons" role="group" aria-label="Engine depth"></div>
+    <div id="depth-name" class="depth-name" hidden></div>
+    <div id="depth-thinking" class="depth-thinking idle" role="status">
+      <span>Thinking</span>
+      <span class="spinner" aria-hidden="true"></span>
+    </div>
+  </section>
+
   <div class="board-wrap">
     <aside id="moves-panel" class="moves-panel" hidden>
       <h2 id="moves-title"></h2>
-      <div class="effort">
-        <span id="effort-label" class="effort-label">Look ahead</span>
-        <div id="effort-buttons" class="effort-buttons" role="group" aria-labelledby="effort-label"></div>
-      </div>
       <table>
         <thead><tr><th>Move</th><th>Score</th></tr></thead>
         <tbody id="moves-rows"></tbody>

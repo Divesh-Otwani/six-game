@@ -95,8 +95,8 @@ The **Evaluation** switch in the toolbar turns the computer's score for the posi
 on and off. It is off each time a game is loaded, so that a game you only mean to carry
 on is not given away, and nothing is worked out while it is off. Switched on, a bar
 appears under the player panels and the computer scores each position you step to,
-thinking for up to two seconds and first looking for forced wins (see
-[Forced wins](#forced-wins)):
+looking a set number of turns ahead (see [Engine depth](#engine-depth)) and first
+looking for forced wins (see [Forced wins](#forced-wins)):
 
 - **Positive means red is ahead, negative means black is ahead**, and 0.0 is level.
   The number is on a winning-odds scale: +1.0 is odds of about 2.7 to 1 (a 73% chance)
@@ -155,30 +155,60 @@ red is ahead, below 0 black. So red's best move is the one with the highest scor
 black's best move the one with the lowest; either way the best move is listed first,
 and its score is the one shown on the bar.
 
-The **Look ahead** buttons in the panel set how long the computer may think about
-each position. More time lets it look more turns ahead:
+A panel under the evaluation bar shows the [engine depth](#engine-depth) and says how
+many turns ahead that looks. Entered from a saved game, explore mode uses the depth
+set there and just names it, such as **Medium Depth**; it cannot be changed inside.
+Entered from a game against the computer, which has no other place to set it, the
+panel has the three depth buttons instead, and choosing one evaluates the position on
+screen at that depth.
 
-| Setting   | Thinks for       |
-| --------- | ---------------- |
-| Low       | up to 3 seconds  |
-| Medium    | up to 15 seconds |
-| High      | up to 1 minute   |
-
-The table and the labels update while it thinks, so the moves listed can change. For
-as long as it is still thinking, a panel under the board is filled in and says
-**Engine calculating best moves…** in large letters, and the table is greyed. When it
-has finished at the setting chosen, the panel goes quiet ("Best moves ready.") and the
-table returns to normal. It stops early if it finds a forced win. Raising the setting makes it think again about the position on screen;
-lowering it keeps what it already worked out. Each extra turn of look-ahead costs
-several times more thinking, so the higher settings add a turn or two, not many.
+The table and the labels update while the computer thinks, so the moves listed can
+change. For as long as it is still thinking, a panel under the board is filled in and
+says **Engine calculating best moves…** in large letters, and the table is greyed. When
+it has looked as far ahead as the setting says, the panel goes quiet ("Best moves
+ready.") and the table returns to normal. It stops early if it finds a forced win.
 
 When the player to move can force a win, every move that wins as quickly is listed with
 its "M" score. When the opponent threatens a forced win, a move found not to stop it is
 listed with the opponent's "M" score.
 
-The labels disappear while you have a piece picked up. Ranking several moves costs
-time, so in the moving phase the computer looks fewer turns ahead here than it does
-when choosing a single move.
+The labels disappear while you have a piece picked up.
+
+### Engine depth
+
+A saved game has a panel under the evaluation bar with three buttons, **Low Depth**,
+**Medium Depth** and **High Depth**, which set how many turns ahead the computer looks
+when it evaluates a position; the one in use is black. On the left the panel spells the
+setting out for the position on screen, for example "Looks 10 turns ahead", and on the
+right it shows **Thinking** with a turning circle for as long as the position is being
+worked out. There is one
+depth for while pieces are being placed and a smaller one for while they are being
+moved, where each turn has many times more possible moves:
+
+| Setting | Turns ahead while placing | While moving | Usually takes    |
+| ------- | ------------------------- | ------------ | ---------------- |
+| Low     | 10                        | 5            | up to 3 seconds  |
+| Medium  | 12                        | 6            | 5 to 15 seconds  |
+| High    | 13                        | 7            | 20 to 30 seconds |
+
+(Times are from an eight-core Mac. They vary from position to position, and a busy
+position at High can take much longer.)
+
+- **The evaluation bar and explore mode use the same setting and run the same search**:
+  a set look-ahead, the four best moves ranked, and nothing remembered from earlier
+  searches. So a position gets the same score in both, and the same score each time you
+  come back to it.
+- **The setting is chosen on the saved-game screen**, and explore mode entered from
+  there uses whatever is set. Explore mode entered from a game against the computer has
+  the same buttons itself. The setting starts at Low and is kept until the page is closed.
+- **Results are remembered for each setting.** Switching to another depth works the
+  position out at that depth; switching back shows the earlier result at once.
+- **It takes as long as it takes.** A search that has not reached its depth after two
+  minutes stops where it is, and the note beside the score says how far it got.
+- **A forced win ends the search early**, whatever the setting.
+
+Each extra turn of look-ahead takes several times longer, which is why the settings are
+only a turn or two apart.
 
 ### Training against the computer
 
@@ -231,10 +261,18 @@ The computer plays the way classical chess engines such as Stockfish do:
      engine. Hard uses all cores but one, up to eight.
 2. **Scoring.** Positions at the end of that look-ahead get a score from a formula
    that counts things such as "my unblocked lines with 4 of 6 pieces" or "cells where
-   the opponent would complete a shape", each multiplied by a weight. It also counts
-   how the board hangs together: each side's pieces whose pick-up would split the
-   board, and the most of the other side's pieces one such pick-up could cut off.
-   Working those out slows the search by about a third in the moving phase.
+   the opponent would complete a shape", each multiplied by a weight. Besides the
+   shapes in progress, it counts:
+   - **how the board hangs together:** each side's pieces whose pick-up would split
+     the board, and the most of the other side's pieces one such pick-up could cut off.
+     Working those out slows the search by about a third in the moving phase;
+   - **shapes one piece short of a threat:** for each side, the empty cells where a
+     piece would make five of a shape, and the cells where it would make five of two
+     shapes at once. The second kind is a double threat in waiting: the opponent can
+     only block one of them. These counts are kept up to date as pieces come and go,
+     which costs the search about 7% of its speed;
+   - **hanging pieces:** single pieces that touch nothing but one piece of the other
+     side's, which that side can remove by picking its piece up.
 3. **Training** finds good values for those weights.
 
 Hard and analysis use the trained weights and all of the search above. Easy and Medium
@@ -301,7 +339,24 @@ Training works by self-play, in rounds called generations:
 2. The weights are refitted so that each position's score predicts as well as
    possible who went on to win.
 3. The new weights play a match against the old ones and replace them only if they
-   do at least as well.
+   are clearly better: their share of the points has to be at least 2.33 standard
+   errors above half, which weights that are no better manage about once in a hundred
+   tries. The match is played in up to four rounds of 400 games and stops as soon as
+   the answer is clear: at once if the new weights are that far ahead, or level or
+   behind, after a round.
+
+The match is what keeps training honest, so it is set up with care:
+
+- **Every game is different.** The engines play the same game every time from the same
+  position, so each game starts from its own opening of eight random moves, none a
+  turned or mirrored copy of another. (With four random moves there are fewer than ten
+  different openings, so a 400-game match is the same few games over and over.)
+- **Each opening is played twice** with the colours swapped, so an opening that favours
+  one colour favours neither set of weights.
+- **The uncertainty is measured**, from how much the results differ between openings,
+  not assumed.
+- **It looks one turn further ahead** while placing than the training games do, which
+  is nearer to how the weights are used in play.
 
 Things to know:
 
@@ -317,12 +372,19 @@ Things to know:
   to throw earlier training away and start from the hand-written weights.
 - **It uses all CPU cores but one** by default (`--workers N` to change). One
   generation takes a few minutes with the default settings.
-- **Most of the gain comes early.** There are only 78 weights, so the first few
-  generations do most of the work and long runs refine rather than transform. A
-  generation's match can swing by several points either way from luck alone, which
-  is why some generations are rejected.
+- **Most generations are rejected, and that is the test working.** There are 90
+  weights, which settle within a few generations; after that the new weights are
+  rarely clearly better, and ones that are merely different are turned away. Without
+  that, a long run drifts: weights that are level, or slightly worse, get through by
+  luck, one after another. When a run reports no accepted generations, the weights
+  have gone as far as this formula takes them.
+- **Better judgement is not automatically stronger play.** Every extra thing the
+  formula counts slows the search a little. The weights in this folder, trained with
+  the shapes-of-four and hanging-piece counts, scored 53.5% against the ones before
+  them when both looked the same number of turns ahead, but in timed games (200 ms a
+  move) the two were level. `npm run match -- ... --ms 200` shows the difference.
 - `npm run train -- --help` lists the other options, such as how far ahead the
-  engine looks during training games.
+  engine looks during training games and in the match.
 
 To check that training helped, play the trained weights against the hand-written
 ones, or against any other weights file:
@@ -335,8 +397,9 @@ npm run match -- trained/weights.json trained/classic-weights.json --ms 1000 --o
 
 By default both look a fixed number of turns ahead, which shows which weights judge
 positions better. With `--ms N` each thinks N milliseconds a move instead, which also
-counts how much slower a set of weights makes the search, as in real play. Each
-opening is played twice, with the colours swapped.
+counts how much slower a set of weights makes the search, as in real play. The games
+start from different openings, each played twice with the colours swapped, as in
+training; "give or take" is the 95% range, measured from how the openings differed.
 
 ### Testing the search
 
@@ -452,7 +515,8 @@ finished or not.
 src/hex.ts           hexagon grid maths
 src/game.ts          the rules (no browser code)
 src/save.ts          saved-game format
-src/levels.ts        how long each level thinks, with which weights and search
+src/levels.ts        how long each level thinks, with which weights and search;
+                     the engine depth settings for evaluation
 src/panzoom.ts       drag, wheel and pinch handling
 src/main.ts          the user interface
 src/exploreTree.ts   the moves tried in explore mode, kept as a tree for Undo and Redo

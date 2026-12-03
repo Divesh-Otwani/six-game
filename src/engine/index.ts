@@ -20,6 +20,11 @@ export interface EngineLimits {
   weights?: 'trained' | 'classic';
   /** The search: modern (the default) or classic, as Easy and Medium use (see search.ts). */
   search?: 'modern' | 'classic';
+  /**
+   * Forget the positions remembered from earlier requests first, so that the result
+   * depends only on the position and these limits.
+   */
+  fresh?: boolean;
   /** Search only a share of the first moves, for one of several threads (see parallel.ts). */
   share?: { part: number; parts: number };
 }
@@ -79,6 +84,7 @@ export function think(
   onInfo?: (info: EngineInfo) => void,
 ): EngineInfo {
   const searcher = searcherFor(limits);
+  if (limits.fresh) searcher.clear();
   const board = EngineBoard.fromState(state);
   const redSign = state.turn === 'red' ? 1 : -1;
 

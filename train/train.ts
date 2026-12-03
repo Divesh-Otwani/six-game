@@ -3,8 +3,8 @@
 //   npm run train -- --hours 2
 //
 // Each round ("generation"): the engine plays games against itself, the weights are
-// refitted to how those games turned out, and the new weights must win a match against
-// the old ones to replace them. Progress is saved after every generation, so the run
+// refitted to how those games turned out, and the new weights must clearly win a match
+// against the old ones to replace them. Progress is saved after every generation, so the run
 // can be stopped with Ctrl+C and continued later. The result is trained/weights.json,
 // which `npm run build` builds into the game.
 
@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { FEATURE_NAMES, startingWeights, withCurrentFeatures } from '../src/engine/weights.ts';
 import type { WeightsFile } from '../src/engine/weights.ts';
 import { fitPhase } from './fit.ts';
+import { distinctOpenings, matchScore, playOpenings } from './openings.ts';
 import { Pool } from './pool.ts';
 import { DEFAULT_PLAY, ROW, emptyStats } from './selfplay.ts';
 import type { GameStats, PlayOptions } from './selfplay.ts';
@@ -25,6 +26,15 @@ const dataDir = `${stateDir}/data`;
 const statePath = `${stateDir}/state.json`;
 const weightsPath = `${root}trained/weights.json`;
 
+/** The match that checks new weights is played in up to this many rounds of `--openings` each. */
+const MATCH_ROUNDS = 4;
+/**
+ * New weights are accepted when their share of the points is this many standard errors
+ * above half: about 1 chance in 100 for weights that are no better (a little more, since
+ * the match is looked at after every round).
+ */
+const CONFIDENCE = 2.33;
+
 interface Settings {
   minutes: number;
   workers: number;
@@ -32,6 +42,9 @@ interface Settings {
   openings: number;
   placeDepth: number;
   moveDepth: number;
+  /** The look-ahead in the match that checks new weights. */
+  matchPlaceDepth: number;
+  matchMoveDepth: number;
   /** Most recent positions kept for fitting. */
   window: number;
   fresh: boolean;
@@ -52,10 +65,14 @@ function usage(): never {
   --hours N        how long to train (default 1); --minutes N also works
   --workers N      CPU cores to use (default: all but one)
   --games N        self-play games per generation (default 2000)
-  --openings N     openings in the match that checks new weights; each is
-                   played twice (default 200)
+  --openings N     openings in each round of the match that checks new weights;
+                   each is played twice, and up to ${MATCH_ROUNDS} rounds are played
+                   (default 200)
   --place-depth N  turns of look-ahead while placing pieces (default 3)
   --move-depth N   turns of look-ahead while moving pieces (default 2)
+  --match-place-depth N, --match-move-depth N
+                   the same for the match that checks new weights (default 4
+                   and 2: one turn further while placing, nearer to real play)
   --window N       recent positions used for fitting (default 1500000)
   --fresh          discard earlier training and start again`);
   process.exit(0);
@@ -69,6 +86,8 @@ function readSettings(): Settings {
     openings: 200,
     placeDepth: 3,
     moveDepth: 2,
+    matchPlaceDepth: 4,
+    matchMoveDepth: 2,
     window: 1_500_000,
     fresh: false,
   };
@@ -89,6 +108,8 @@ function readSettings(): Settings {
     else if (flag === '--openings') settings.openings = Math.floor(value);
     else if (flag === '--place-depth') settings.placeDepth = Math.floor(value);
     else if (flag === '--move-depth') settings.moveDepth = Math.floor(value);
+    else if (flag === '--match-place-depth') settings.matchPlaceDepth = Math.floor(value);
+    else if (flag === '--match-move-depth') settings.matchMoveDepth = Math.floor(value);
     else if (flag === '--window') settings.window = Math.floor(value);
     else throw new Error(`Unknown option ${flag} (try --help)`);
   }
@@ -152,6 +173,11 @@ async function main(): Promise<void> {
     placeDepth: settings.placeDepth,
     moveDepth: settings.moveDepth,
   };
+  const matchOptions: PlayOptions = {
+    ...DEFAULT_PLAY,
+    placeDepth: settings.matchPlaceDepth,
+    moveDepth: settings.matchMoveDepth,
+  };
   const pool = new Pool(settings.workers);
   const started = Date.now();
   const deadline = started + settings.minutes * 60_000;
@@ -212,34 +238,25 @@ async function main(): Promise<void> {
       candidate.placement.some((w, i) => w !== state.best.placement[i]) ||
       candidate.movement.some((w, i) => w !== state.best.movement[i]);
 
-    // 3. The new weights replace the old only if they do at least as well in a match.
+    // 3. The new weights replace the old only if a match shows them to be clearly better.
+    //    The match is played in rounds; it stops as soon as the answer is clear either way.
     let verdict = 'no change';
     let accepted = false;
     if (changed) {
-      const share = Math.max(1, Math.ceil(settings.openings / (settings.workers * 2)));
-      const matches: Promise<JobResult>[] = [];
-      for (let done = 0, i = 0; done < settings.openings; done += share, i++) {
-        matches.push(
-          pool.run({
-            kind: 'match',
-            candidate,
-            best: state.best,
-            openings: Math.min(share, settings.openings - done),
-            openingTurns: 4,
-            seed: seed + 50_000 + done,
-            options,
-          }),
-        );
+      const openings = distinctOpenings(settings.openings * MATCH_ROUNDS, seed + 50_000);
+      const pairs: number[] = [];
+      let score = matchScore([0]);
+      for (let round = 0; round < MATCH_ROUNDS && !accepted; round++) {
+        const batch = openings.slice(round * settings.openings, (round + 1) * settings.openings);
+        pairs.push(...(await playOpenings(pool, candidate, state.best, batch, matchOptions, settings.workers * 4)));
+        score = matchScore(pairs);
+        accepted = score.share - CONFIDENCE * score.error > 0.5;
+        // Level or behind after a round: not worth more games.
+        if (score.share <= 0.5) break;
       }
-      let games = 0;
-      let points = 0;
-      for (const result of await Promise.all(matches)) {
-        if (result.kind !== 'match') continue;
-        games += result.games;
-        points += result.points;
-      }
-      accepted = points >= games / 2;
-      verdict = `match ${((100 * points) / games).toFixed(1)}% -> ${accepted ? 'accepted' : 'rejected'}`;
+      verdict =
+        `match ${(100 * score.share).toFixed(1)}% ±${(100 * CONFIDENCE * score.error).toFixed(1)} ` +
+        `over ${score.games} games -> ${accepted ? 'accepted' : 'rejected'}`;
     }
 
     state.generation = generation;

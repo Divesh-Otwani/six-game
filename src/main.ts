@@ -21,7 +21,7 @@ import type { MoveLabels } from './hints.ts';
 import { PanZoom } from './panzoom.ts';
 import { canRedo, canUndo, movesAhead, movesTried, playMove, redoMove, startTree, undoMove } from './exploreTree.ts';
 import type { ExploreTree } from './exploreTree.ts';
-import { LEVEL_LIMITS } from './levels.ts';
+import { EVALUATION_DEPTHS, EVALUATION_LIMIT_MS, LEVEL_LIMITS } from './levels.ts';
 import { isLevel, parseSave, saveFileName, serializeGame } from './save.ts';
 import type { ComputerOpponent, SavedGame } from './save.ts';
 
@@ -37,16 +37,8 @@ const SHOW_SPOTS_KEY = 'six.showSpots';
 
 /** The computer never answers faster than this, so its moves can be followed. */
 const MIN_THINKING_MS = 600;
-/** Analysis also looks for forced wins, which makes its "M" scores quick to find. */
-const ANALYSIS_LIMITS: EngineLimits = { timeMs: 2000, forcing: true };
-/** How many of the best next moves the engine ranks in explore mode. */
+/** How many of the best next moves the engine ranks when it evaluates a position. */
 const SUGGESTED_MOVES = 4;
-/** The choices for how long the engine may think about those moves. */
-const EFFORTS = [
-  { name: 'Low', timeMs: 3_000, limit: 'up to 3 seconds' },
-  { name: 'Medium', timeMs: 15_000, limit: 'up to 15 seconds' },
-  { name: 'High', timeMs: 60_000, limit: 'up to 1 minute' },
-];
 
 /** A piece picked up during the movement phase that has not been put down yet. */
 interface Selection {
@@ -68,8 +60,8 @@ interface Review {
   evaluation: boolean;
   /** The computer opponent recorded in the file, kept for "Play from here". */
   computer: ComputerOpponent | null;
-  /** The engine's latest report on each position, once it has been asked. */
-  scores: (EngineInfo | undefined)[];
+  /** The engine's latest report on each position, for each depth setting, once it has been asked. */
+  scores: (EngineInfo | undefined)[][];
 }
 
 function byId<T extends Element = HTMLElement>(id: string): T {
@@ -104,13 +96,17 @@ const movesRows = byId('moves-rows');
 const movesNote = byId('moves-note');
 const engineStatus = byId('engine-status');
 const engineStatusText = byId('engine-status-text');
-const effortButtons = EFFORTS.map(({ name, limit }, index) => {
+const depthPanel = byId('depth-panel');
+const depthExplained = byId('depth-explained');
+const depthName = byId('depth-name');
+const depthThinking = byId('depth-thinking');
+const depthButtons = EVALUATION_DEPTHS.map(({ name, placing, moving }, index) => {
   const button = document.createElement('button');
   button.type = 'button';
-  button.textContent = name;
-  button.title = `Think for ${limit} about each position`;
-  button.addEventListener('click', () => setEffort(index));
-  byId('effort-buttons').append(button);
+  button.textContent = `${name} Depth`;
+  button.title = `Look ${placing} turns ahead while pieces are placed, ${moving} while they are moved`;
+  button.addEventListener('click', () => setDepth(index));
+  byId('depth-buttons').append(button);
   return button;
 });
 const toastBox = byId('toast');
@@ -154,8 +150,8 @@ let explore: ExploreTree | null = null;
 let viewFramedForReview = false;
 /** True when the game has moves that have not been saved to a file. */
 let unsaved = false;
-/** How long the engine thinks in explore mode: an index into EFFORTS. */
-let effort = 0;
+/** How far ahead the engine looks when it evaluates: an index into EVALUATION_DEPTHS. */
+let depthSetting = 0;
 /** Whether explore mode shows the evaluation bar and the best next moves. */
 let exploreEvaluation = true;
 /** Whether the spots where a piece can go are outlined on the board. */
@@ -271,7 +267,7 @@ function startReview(saved: SavedGame): void {
     index: 0,
     evaluation: false,
     computer: saved.computer,
-    scores: [],
+    scores: EVALUATION_DEPTHS.map(() => []),
   };
   explore = null;
   selection = null;
@@ -293,10 +289,9 @@ function enterExplore(): void {
   if (start.result) return;
   // In a game against the computer, its move waits until explore mode is left.
   if (!review) stopThinking();
-  // The score already worked out is shown until the engine has ranked the next moves too.
-  const known = scoreStore()?.get();
   explore = startTree(start);
-  if (known) explore.root.report = { ...known, lines: [], done: false };
+  // The saved game's evaluation is the same search, so what it has worked out carries over.
+  if (review) explore.root.reports = review.scores.map((list) => list[review!.index]);
   selection = null;
   // With its evaluation switched off explore mode works nothing out, so a search under way stops.
   if (!scoring()) engine.cancel();
@@ -307,13 +302,18 @@ function enterExplore(): void {
 /** Leaves explore mode, back to the position it was entered from. */
 function exitExplore(): void {
   if (!explore) return;
-  const first = explore.root.report;
+  const reports = explore.root.reports;
   explore = null;
   selection = null;
   // Whatever the engine was still working out for explore mode is no longer wanted.
   engine.cancel();
-  // Keep the score worked out for the starting position while exploring.
-  if (first?.done) scoreStore()?.set(first);
+  // Keep what was worked out for the starting position while exploring.
+  if (review) {
+    const index = review.index;
+    reports.forEach((report, setting) => {
+      if (report?.done) review!.scores[setting][index] = report;
+    });
+  }
   render();
   if (review) scorePosition();
   else computerTurn();
@@ -385,44 +385,50 @@ interface ScoreStore {
  * of a game being played, which is not scored.
  */
 function scoreStore(): ScoreStore | null {
+  const setting = depthSetting;
   if (explore) {
-    const node = explore.at;
-    return { get: () => node.report, set: (info) => void (node.report = info) };
+    const reports = explore.at.reports;
+    return { get: () => reports[setting], set: (info) => void (reports[setting] = info) };
   }
   if (!review) return null;
-  const scores = review.scores;
+  const scores = review.scores[setting];
   const slot = review.index;
   return { get: () => scores[slot], set: (info) => void (scores[slot] = info) };
 }
 
-/** Asks the engine to score the position on screen, unless it does not need to. */
+/** How many turns ahead the engine looks at a position, at the depth setting chosen. */
+function targetDepth(state: GameState): number {
+  const depths = EVALUATION_DEPTHS[depthSetting];
+  return phaseOf(state) === 'placement' ? depths.placing : depths.moving;
+}
+
+/**
+ * Asks the engine to evaluate the position on screen, unless it already has. A saved game
+ * and explore mode ask for exactly the same search (a set look-ahead, the best moves
+ * ranked, nothing remembered from earlier searches), so they give a position the same score.
+ */
 function scorePosition(): void {
   const store = scoreStore();
   if (!scoring() || !store) return;
   const forReview = review;
   const explored = explore;
   const state = shownState();
-  const node = explored?.at;
-  // In explore mode a finished report is redone if more look-ahead has been asked for since.
-  const settled = store.get()?.done && (!node || node.effort >= effort);
-  if (state.result || settled) {
+  if (state.result || store.get()?.done) {
     engine.cancel();
     return;
   }
-  const limits = explored
-    ? { ...ANALYSIS_LIMITS, timeMs: EFFORTS[effort].timeMs, lines: SUGGESTED_MOVES }
-    : ANALYSIS_LIMITS;
-  if (node) node.effort = effort;
-  // An earlier report stays on screen, marked unfinished, until the new search has
-  // looked at least as far ahead; a search always starts again from one turn ahead.
+  const limits: EngineLimits = {
+    maxDepth: targetDepth(state),
+    timeMs: EVALUATION_LIMIT_MS,
+    lines: SUGGESTED_MOVES,
+    forcing: true,
+    fresh: true,
+  };
+  // A report left unfinished stays on screen until the new search has looked as far ahead.
   const earlier = store.get();
-  if (earlier?.done) {
-    store.set({ ...earlier, done: false });
-    renderPanels();
-  }
   engine.request(state, limits, (info) => {
     if (review !== forReview || explore !== explored) return;
-    if (!info.done && earlier && earlier.lines.length > 0 && info.depth < earlier.depth) return;
+    if (!info.done && earlier && info.depth < earlier.depth) return;
     store.set(info);
     if (shownState() !== state) return;
     // In explore mode the report also changes the suggestions drawn on the board.
@@ -450,9 +456,11 @@ function setExploreEvaluation(show: boolean): void {
   scorePosition();
 }
 
-/** Changes how long the engine thinks in explore mode, and thinks again if that is longer. */
-function setEffort(index: number): void {
-  effort = index;
+/** Changes how far ahead the engine looks, and evaluates the position on screen at that depth. */
+function setDepth(index: number): void {
+  if (index === depthSetting) return;
+  depthSetting = index;
+  engine.cancel();
   render();
   scorePosition();
 }
@@ -785,6 +793,19 @@ function renderPanels(): void {
     stepButtons.first.disabled = stepButtons.back.disabled = review.index === 0;
     stepButtons.forward.disabled = stepButtons.last.disabled = review.index === last;
   }
+  // The depth panel. With a saved game it has the buttons that choose the depth (explore
+  // mode uses it too, so they are there whether or not the evaluation is switched on).
+  // In explore mode it is there while explore mode evaluates: with just the name of the
+  // depth when entered from a saved game, where the depth was chosen beforehand, and
+  // with the buttons when entered from a game against the computer, which has no other
+  // place to choose it.
+  const chooseDepth = stepping || (explore !== null && !review);
+  depthPanel.hidden = !(stepping || (explore !== null && exploreEvaluation));
+  byId('depth-buttons').hidden = !chooseDepth;
+  depthName.hidden = chooseDepth;
+  depthName.textContent = `${EVALUATION_DEPTHS[depthSetting].name} Depth`;
+  depthExplained.textContent = `Looks ${turns(targetDepth(state))} ahead`;
+  depthButtons.forEach((button, i) => button.setAttribute('aria-pressed', String(i === depthSetting)));
   renderScore();
   renderMovesPanel();
 }
@@ -801,7 +822,6 @@ function renderMovesPanel(): void {
   const info = scoreStore()?.get();
   const suggested = suggestions();
   movesTitle.textContent = `Best moves for ${NAMES[state.turn]}`;
-  effortButtons.forEach((button, i) => button.setAttribute('aria-pressed', String(i === effort)));
   movesRows.replaceChildren(
     ...(suggested?.lines ?? []).map((line, i) => {
       const row = document.createElement('tr');
@@ -823,14 +843,21 @@ function renderMovesPanel(): void {
   const winner = info?.mate ? NAMES[info.mate > 0 ? 'red' : 'black'] : null;
   if (state.result) movesNote.textContent = 'The game is over.';
   else if (info?.done && winner) movesNote.textContent = `${winner} can force a win.`;
-  else if (info?.done) movesNote.textContent = `Looked ${turns(info.depth)} ahead.`;
+  else if (info?.done) movesNote.textContent = `Looked ${lookedAhead(info, state)}.`;
   else {
-    const soFar = suggested && info ? ` ${turns(info.depth)} ahead so far,` : '';
-    movesNote.textContent = `Thinking…${soFar} ${EFFORTS[effort].limit}.`;
+    const soFar = suggested && info ? `${info.depth} of ` : '';
+    movesNote.textContent = `Thinking… ${soFar}${turns(targetDepth(state))} ahead${soFar ? ' so far' : ''}.`;
   }
 }
 
 const turns = (count: number): string => `${count} ${count === 1 ? 'turn' : 'turns'}`;
+
+/** How far a finished evaluation looked, saying so if the time limit stopped it short. */
+function lookedAhead(info: EngineInfo, state: GameState): string {
+  const target = targetDepth(state);
+  if (info.depth >= target) return `${turns(info.depth)} ahead`;
+  return `${info.depth} of ${turns(target)} ahead (stopped by the time limit)`;
+}
 
 /** The engine's score as text: "+1.3" when red is ahead, "-M2" when black wins in two moves. */
 function scoreText(info: { score: number; mate: number | null }): string {
@@ -840,8 +867,8 @@ function scoreText(info: { score: number; mate: number | null }): string {
   return `${info.score > 0 ? '+' : '−'}${value}`;
 }
 
-function scoreNote(info: EngineInfo): string {
-  const depth = info.done ? `looked ${turns(info.depth)} ahead` : 'thinking…';
+function scoreNote(info: EngineInfo, state: GameState): string {
+  const depth = info.done ? `looked ${lookedAhead(info, state)}` : 'thinking…';
   if (info.mate !== null) {
     const moves = Math.abs(info.mate);
     return `${NAMES[info.mate > 0 ? 'red' : 'black']} can force a win in ${moves} ${moves === 1 ? 'move' : 'moves'}`;
@@ -855,9 +882,13 @@ function scoreNote(info: EngineInfo): string {
 
 /** Shows the engine's score for the position on screen. */
 function renderScore(): void {
-  if (!scoring()) return;
   const result = shownState().result;
   const info = scoreStore()?.get();
+  // "Thinking", in the depth panel, for as long as a saved game's position is being worked out.
+  const thinkingNow = review !== null && !explore && scoring() && !result && !info?.done;
+  depthThinking.classList.toggle('idle', !thinkingNow);
+  depthThinking.setAttribute('aria-hidden', String(!thinkingNow));
+  if (!scoring()) return;
   let share = 0.5;
   if (result) {
     share = result.kind === 'draw' ? 0.5 : result.winner === 'red' ? 1 : 0;
@@ -866,7 +897,7 @@ function renderScore(): void {
   } else if (info) {
     share = info.mate !== null ? (info.mate > 0 ? 1 : 0) : 1 / (1 + Math.exp(-info.score / 100));
     evalScore.textContent = scoreText(info);
-    evalNote.textContent = scoreNote(info);
+    evalNote.textContent = scoreNote(info, shownState());
   } else {
     evalScore.textContent = '…';
     evalNote.textContent = 'Engine is thinking…';

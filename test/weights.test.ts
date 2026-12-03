@@ -13,7 +13,8 @@ import {
 import type { WeightsFile } from '../src/engine/weights.ts';
 import classicFile from '../trained/classic-weights.json' with { type: 'json' };
 
-const STRUCTURE_NAMES = FEATURE_NAMES.filter((name) => /hold the board|cut off/.test(name));
+/** The features added after the classic weights were trained. */
+const STRUCTURE_NAMES = FEATURE_NAMES.filter((name) => /hold the board|cut off|make five|hanging/.test(name));
 
 /** Positions from a few random games, in both phases. */
 function randomPositions(): EngineBoard[] {

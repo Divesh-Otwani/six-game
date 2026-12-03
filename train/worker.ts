@@ -18,10 +18,8 @@ export type Job =
       kind: 'match';
       candidate: WeightsFile;
       best: WeightsFile;
-      /** Each opening is played twice, once with each engine as red. */
-      openings: number;
-      openingTurns: number;
-      seed: number;
+      /** Each opening (a list of moves) is played twice, once with each engine as red. */
+      openings: number[][];
       options: PlayOptions;
     }
   /** Each of two players' move in a position, given as the moves that lead to it. */
@@ -39,7 +37,8 @@ export interface Decision {
 
 export type JobResult =
   | { kind: 'selfplay'; rows: Int16Array; stats: GameStats }
-  | { kind: 'match'; games: number; points: number }
+  /** The candidate's points (0 to 2) from each opening's two games. */
+  | { kind: 'match'; pairs: number[] }
   | { kind: 'decide'; decision: Decision }
   /** For each candidate, the score for the player who made it. */
   | { kind: 'judge'; scores: number[] }
@@ -107,15 +106,16 @@ function run(job: Job): JobResult {
     return { kind: 'selfplay', rows: Int16Array.from(rows), stats };
   }
   const engines: [Searcher, Searcher] = [searcherWith(0, job.candidate), searcherWith(1, job.best)];
-  let points = 0;
-  for (let opening = 0; opening < job.openings; opening++) {
+  const pairs = job.openings.map((opening) => {
+    let points = 0;
     for (let first = 0; first < 2; first++) {
       engines[0].clear();
       engines[1].clear();
-      points += playMatchGame(engines, first, board, job.seed + opening, job.openingTurns, job.options);
+      points += playMatchGame(engines, first, board, opening, job.options);
     }
-  }
-  return { kind: 'match', games: job.openings * 2, points };
+    return points;
+  });
+  return { kind: 'match', pairs };
 }
 
 parentPort!.on('message', (job: Job) => {
