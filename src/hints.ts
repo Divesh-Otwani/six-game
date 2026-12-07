@@ -1,63 +1,71 @@
-// Labels for the engine's suggested moves in explore mode: what to write in each
-// cell of the board, and how each move reads in the table beside it.
+// Names for the pieces and the open cells of a position, to call out moves by:
+// "R3" is red's third piece, "B7" black's seventh, "E2" an empty cell.
 
-import { hexKey } from './hex.ts';
-import type { Move } from './game.ts';
+import { applyMove, createGame, phaseOf, placementTargets } from './game.ts';
+import type { GameState, Move } from './game.ts';
+import { hexKey, hexToPixel, neighborsOf, parseHexKey } from './hex.ts';
 
-export interface MoveLabels {
-  /** The table entry for each move, in the order given. */
-  rows: string[];
-  /** The label to write in each cell, by cell key. */
-  cells: Map<string, string>;
-}
+const cache = new WeakMap<GameState, Map<string, string>>();
 
 /**
- * `moves` are the suggested moves, best first; a move's rank is its position plus one.
+ * The label of each cell, by cell key.
  *
- * Placing a piece: the cell gets the rank.
- * Moving a piece: "3a" marks where the piece is picked up and "3b" where it is put
- * down, written "3a-3b" in the table. A cell used by more than one of the moves is
- * shared and labelled "s1", "s2", ... instead; the move's other cell then needs only
- * the rank ("4-s1", "s3-2"), and a move between two shared cells is "4[s3-s1]".
+ * A piece is numbered by when its player placed it (R1 is red's first piece) and keeps
+ * its number when it is moved, and when other pieces are removed.
+ *
+ * The empty cells where the player to move could play are E1, E2, ..., row by row from
+ * the top, left to right. While pieces are being placed these are the legal spots;
+ * while they are being moved, every empty cell that touches a piece. Once the game is
+ * over there are none.
  */
-export function labelMoves(moves: readonly Move[]): MoveLabels {
-  const uses = new Map<string, number>();
-  for (const move of moves) {
-    if (move.type !== 'move') continue;
-    for (const key of [hexKey(move.from), hexKey(move.to)]) uses.set(key, (uses.get(key) ?? 0) + 1);
+export function cellLabels(state: GameState): Map<string, string> {
+  let labels = cache.get(state);
+  if (!labels) cache.set(state, (labels = new Map([...pieceLabels(state), ...emptyLabels(state)])));
+  return labels;
+}
+
+function pieceLabels(state: GameState): Map<string, string> {
+  let labels = new Map<string, string>();
+  const placed = { red: 0, black: 0 };
+  let at = createGame(state.firstPlayer);
+  for (const move of state.moves) {
+    const player = at.turn;
+    const label =
+      move.type === 'place'
+        ? `${player === 'red' ? 'R' : 'B'}${++placed[player]}`
+        : labels.get(hexKey(move.from))!;
+    at = applyMove(at, move);
+    // A move can take other pieces off the board with it.
+    labels = new Map([...labels].filter(([key]) => at.board.has(key)));
+    if (move.type === 'move') labels.delete(hexKey(move.from));
+    labels.set(hexKey(move.to), label);
   }
+  return labels;
+}
 
-  const cells = new Map<string, string>();
-  let sharedCount = 0;
-  /** The label of a shared cell, numbering shared cells in the order they come up. */
-  const shared = (key: string): string | null => {
-    if ((uses.get(key) ?? 0) < 2) return null;
-    if (!cells.has(key)) cells.set(key, `s${++sharedCount}`);
-    return cells.get(key)!;
-  };
-
-  const rows = moves.map((move, index) => {
-    const rank = index + 1;
-    if (move.type === 'place') {
-      cells.set(hexKey(move.to), String(rank));
-      return String(rank);
+function emptyLabels(state: GameState): Map<string, string> {
+  let cells: string[] = [];
+  if (state.result) cells = [];
+  else if (phaseOf(state) === 'placement') cells = placementTargets(state).map(hexKey);
+  else {
+    const open = new Set<string>();
+    for (const key of state.board.keys()) {
+      for (const cell of neighborsOf(parseHexKey(key))) {
+        if (!state.board.has(hexKey(cell))) open.add(hexKey(cell));
+      }
     }
-    const fromKey = hexKey(move.from);
-    const toKey = hexKey(move.to);
-    const from = shared(fromKey);
-    const to = shared(toKey);
-    if (from && to) return `${rank}[${from}-${to}]`;
-    if (from) {
-      cells.set(toKey, String(rank));
-      return `${from}-${rank}`;
-    }
-    if (to) {
-      cells.set(fromKey, String(rank));
-      return `${rank}-${to}`;
-    }
-    cells.set(fromKey, `${rank}a`);
-    cells.set(toKey, `${rank}b`);
-    return `${rank}a-${rank}b`;
+    cells = [...open];
+  }
+  const position = (key: string) => hexToPixel(parseHexKey(key), 1);
+  cells.sort((a, b) => {
+    const [p, q] = [position(a), position(b)];
+    return Math.abs(p.y - q.y) > 1e-6 ? p.y - q.y : p.x - q.x;
   });
-  return { rows, cells };
+  return new Map(cells.map((key, i) => [key, `E${i + 1}`]));
+}
+
+/** How a move reads with those labels: "E5" for a piece placed, "R3-E2" for a piece moved. */
+export function moveLabel(move: Move, labels: ReadonlyMap<string, string>): string {
+  const to = labels.get(hexKey(move.to)) ?? '?';
+  return move.type === 'place' ? to : `${labels.get(hexKey(move.from)) ?? '?'}-${to}`;
 }

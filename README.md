@@ -49,9 +49,29 @@ The home page offers:
   position shown (see [Looking through a saved game](#looking-through-a-saved-game)).
 - **Continue game**: appears when a game is in progress. **Home** in the game's toolbar
   brings you back here without losing it.
-- **Show where pieces can go**: turn this switch off to hide the dashed outlines. You
-  then click any empty cell next to the board, and a click on a spot that is not
-  allowed tells you why. It can be changed mid-game and is remembered by the browser.
+
+**Show where pieces can go** is a switch at the top right of the game screen, in every
+mode. Turn it off to hide the dashed outlines. You then click any empty cell next to
+the board, and a click on a spot that is not allowed tells you why. It can be changed
+at any time, and is on again each time the page is opened.
+
+### Labels
+
+**Labels**, the switch next to it, names every piece and open cell, so that a move can
+be called out over a screen share ("R3 to E2"). It is in every mode and starts off. In
+explore mode it is locked on while **Explore evaluation** is on, because the list of
+best moves is written in these labels; with Explore evaluation off it can be switched
+on and off as anywhere else.
+
+- **R1, R2, ...** are red's pieces and **B1, B2, ...** black's, numbered in the order
+  each player placed them. A piece keeps its number for the whole game, also when it is
+  moved or when other pieces are removed.
+- **E1, E2, ...** are the open cells, numbered row by row from the top and left to right
+  within a row. While pieces are being placed these are the cells where the player to
+  move may place one. While pieces are being moved they are all the empty cells that
+  touch a piece; picking up a piece leaves labelled only the cells it can go to, with
+  the same numbers. The E numbers change after every move.
+- The dot that marks the last piece played moves below its label.
 
 | Action              | How                                                              |
 | ------------------- | ---------------------------------------------------------------- |
@@ -138,17 +158,18 @@ switch, which only covers stepping through the saved game.
 - **Exit explore mode** returns to the position of the saved game you started from.
 
 A panel on the left lists the computer's best next moves (up to four) for the player
-to move, each with the score of the position after that move. The same labels are
-written on the board, in grey cells bordered in the colour of the piece that would go
-there:
+to move, each with the score of the position after that move. The moves are written with the
+[labels](#labels) on the board, and the cells they use stand out: an empty cell is
+filled grey and bordered in the colour of the piece that would go there, and a piece to
+pick up gets a grey border.
 
-| Table entry | Meaning                                                                |
-| ----------- | ---------------------------------------------------------------------- |
-| `3`         | Placing phase: the 3rd best move is to place a piece on the cell marked 3 |
-| `3a-3b`     | Moving phase: 3rd best is to pick up the piece on 3a and put it down on 3b |
-| `4-s1`      | A cell used by several of the listed moves is shared and marked s1, s2, ...; the move's other cell then carries just the rank. Here: pick up from 4, put down on s1 |
-| `s3-2`      | Pick up from the shared cell s3, put down on 2                          |
-| `4[s3-s1]`  | 4th best: pick up from s3, put down on s1 (both cells shared)           |
+| Table entry | Meaning                                                             |
+| ----------- | ------------------------------------------------------------------- |
+| `E5`        | Placing phase: place a piece on the open cell E5                    |
+| `R3-E2`     | Moving phase: pick up the piece R3 and put it down on the open cell E2 |
+
+The best move is first in the table. (Rarely, a moved piece lands where a piece that the
+move removes was standing; the entry then names that piece, as in `R3-B7`.)
 
 Scores in the table follow the same rule as the bar whoever is to move: above 0 means
 red is ahead, below 0 black. So red's best move is the one with the highest score and
@@ -171,7 +192,7 @@ When the player to move can force a win, every move that wins as quickly is list
 its "M" score. When the opponent threatens a forced win, a move found not to stop it is
 listed with the opponent's "M" score.
 
-The labels disappear while you have a piece picked up.
+The grey highlights disappear while you have a piece picked up.
 
 ### Engine depth
 

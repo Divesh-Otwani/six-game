@@ -22,10 +22,6 @@
     <button id="home-computer" class="btn" type="button">Play against the computer</button>
     <button id="home-load" class="btn" type="button">Load saved game</button>
   </div>
-  <label class="option">
-    <span>Show where pieces can go</span>
-    <input id="show-spots" type="checkbox" role="switch" checked>
-  </label>
   <details class="rules">
     <summary>How to play</summary>
     <ul>
@@ -54,6 +50,14 @@
       <label id="explore-evaluation-switch" class="switch" title="In explore mode, show the evaluation bar and the best next moves" hidden>
         <span>Explore evaluation</span>
         <input id="explore-evaluation" type="checkbox" role="switch" checked>
+      </label>
+      <label class="switch" title="Outline the empty cells where a piece can go">
+        <span>Show where pieces can go</span>
+        <input id="show-spots" type="checkbox" role="switch" checked>
+      </label>
+      <label id="show-labels-switch" class="switch" title="Name the pieces R1, B1, ... and the open cells E1, E2, ... (always on while explore mode evaluates)">
+        <span>Labels</span>
+        <input id="show-labels" type="checkbox" role="switch">
       </label>
       <button id="btn-save" class="btn small" type="button">Save</button>
       <button id="btn-load" class="btn small" type="button">Load</button>

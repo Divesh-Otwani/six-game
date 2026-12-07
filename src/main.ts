@@ -16,8 +16,7 @@ import {
 import type { GameState, LiftAnalysis, Move, Player, Result } from './game.ts';
 import { EngineClient } from './engineClient.ts';
 import type { EngineInfo, EngineLimits, EngineLine } from './engine/index.ts';
-import { labelMoves } from './hints.ts';
-import type { MoveLabels } from './hints.ts';
+import { cellLabels, moveLabel } from './hints.ts';
 import { PanZoom } from './panzoom.ts';
 import { canRedo, canUndo, movesAhead, movesTried, playMove, redoMove, startTree, undoMove } from './exploreTree.ts';
 import type { ExploreTree } from './exploreTree.ts';
@@ -33,7 +32,6 @@ const HINT_POINTS = hexPolygonPoints(HEX_SIZE - 3);
 const PLAYERS: readonly Player[] = ['red', 'black'];
 const NAMES: Record<Player, string> = { red: 'Red', black: 'Black' };
 const MAX_SAVE_BYTES = 1_000_000;
-const SHOW_SPOTS_KEY = 'six.showSpots';
 
 /** The computer never answers faster than this, so its moves can be followed. */
 const MIN_THINKING_MS = 600;
@@ -110,6 +108,7 @@ const depthButtons = EVALUATION_DEPTHS.map(({ name, placing, moving }, index) =>
 });
 const toastBox = byId('toast');
 const showSpotsToggle = byId<HTMLInputElement>('show-spots');
+const showLabelsToggle = byId<HTMLInputElement>('show-labels');
 const computerDialog = byId<HTMLDialogElement>('computer-dialog');
 const computerForm = byId<HTMLFormElement>('computer-form');
 const computerWarning = byId('computer-warning');
@@ -154,24 +153,16 @@ let depthSetting = 0;
 /** Whether explore mode shows the evaluation bar and the best next moves. */
 let exploreEvaluation = true;
 /** Whether the spots where a piece can go are outlined on the board. */
-let showSpots = readShowSpots();
+let showSpots = true;
+/** Whether the pieces and the open cells are labelled (R1, B1, E1, ...) outside explore mode. */
+let showLabels = false;
 
-// The setting is remembered between visits where the browser allows it.
-function readShowSpots(): boolean {
-  try {
-    return localStorage.getItem(SHOW_SPOTS_KEY) !== 'off';
-  } catch {
-    return true;
-  }
-}
+/** While explore mode evaluates, the labels cannot be turned off: its list of best moves is written in them. */
+const labelsForced = (): boolean => explore !== null && exploreEvaluation;
+const labelling = (): boolean => showLabels || labelsForced();
 
 function setShowSpots(show: boolean): void {
   showSpots = show;
-  try {
-    localStorage.setItem(SHOW_SPOTS_KEY, show ? 'on' : 'off');
-  } catch {
-    // Without storage the setting simply lasts until the page is closed.
-  }
   render();
 }
 
@@ -466,7 +457,10 @@ function setDepth(index: number): void {
 
 interface Suggestions {
   lines: EngineLine[];
-  labels: MoveLabels;
+  /** The table entry for each move, such as "E5" or "R3-E2". */
+  rows: string[];
+  /** The cells those moves use, by cell key. */
+  cells: Set<string>;
 }
 
 /** The engine's best next moves for the position being explored, with their labels. */
@@ -479,7 +473,13 @@ function suggestions(): Suggestions | null {
     return !seen.has(name) && seen.add(name);
   });
   if (lines.length === 0) return null;
-  return { lines, labels: labelMoves(lines.map((line) => line.move)) };
+  const labels = cellLabels(shownState());
+  const cells = new Set<string>();
+  for (const { move } of lines) {
+    if (move.type === 'move') cells.add(hexKey(move.from));
+    cells.add(hexKey(move.to));
+  }
+  return { lines, rows: lines.map((line) => moveLabel(line.move, labels)), cells };
 }
 
 const isComputerTurn = (): boolean =>
@@ -775,6 +775,9 @@ function renderPanels(): void {
   evaluationSwitch.checked = review?.evaluation ?? false;
   // Explore mode's own switch is on view wherever explore mode can be entered, and inside it.
   byId('explore-evaluation-switch').hidden = !canExplore();
+  showLabelsToggle.checked = labelling();
+  showLabelsToggle.disabled = labelsForced();
+  byId('show-labels-switch').classList.toggle('locked', labelsForced());
   exploreEvaluationSwitch.checked = exploreEvaluation;
   byId('stepper').hidden = !stepping;
   byId('history').hidden = !explore;
@@ -819,7 +822,7 @@ function renderMovesPanel(): void {
       const row = document.createElement('tr');
       const label = document.createElement('td');
       const score = document.createElement('td');
-      label.textContent = suggested!.labels.rows[i];
+      label.textContent = suggested!.rows[i];
       score.textContent = scoreText(line);
       row.append(label, score);
       return row;
@@ -954,7 +957,8 @@ function renderBoard(): void {
   const lastMove = state.moves[state.moves.length - 1];
   const lastKey = lastMove ? hexKey(lastMove.to) : null;
   // Suggested moves are hidden while a piece is picked up, to keep its landing spots clear.
-  const hints = selection ? null : (suggestions()?.labels.cells ?? null);
+  const hints = selection ? null : (suggestions()?.cells ?? null);
+  const labels = labelling() ? cellLabels(state) : null;
 
   const targets: SVGElement[] = [];
   // The last move's traces give way while a piece is picked up, which has markings of its own.
@@ -962,11 +966,32 @@ function renderBoard(): void {
   const outlined: SVGElement[] = [];
 
   // The single starting spot is always outlined: there is nothing else to click on.
+  const landing = currentTargets();
   if (interactive && (showSpots || state.board.size === 0)) {
-    for (const cell of currentTargets()) {
+    for (const cell of landing) {
       targets.push(hexElement(cell, `target ${state.turn}`, TARGET_POINTS));
     }
   }
+  // The open cells that are labelled: all of them, or, with a piece picked up, the ones
+  // it can go to. Those not outlined above as spots to click get a plain outline.
+  const landingKeys = new Set(landing.map(hexKey));
+  const open = [...(labels ?? [])].filter(
+    ([key]) => !state.board.has(key) && (!selection || landingKeys.has(key)),
+  );
+  if (showSpots && targets.length === 0) {
+    for (const [key] of open) {
+      if (!hints?.has(key)) targets.push(hexElement(parseHexKey(key), 'target plain', TARGET_POINTS));
+    }
+  }
+  const labelElement = (key: string, label: string): SVGElement => {
+    const text = document.createElementNS(SVG_NS, 'text');
+    const { x, y } = hexToPixel(parseHexKey(key), HEX_SIZE);
+    text.setAttribute('x', x.toFixed(2));
+    text.setAttribute('y', y.toFixed(2));
+    text.setAttribute('class', state.board.has(key) ? 'cell-label on-piece' : 'cell-label');
+    text.textContent = label;
+    return text;
+  };
 
   for (const [key, player] of state.board) {
     const classes = ['piece', player];
@@ -992,31 +1017,28 @@ function renderBoard(): void {
     const group = onTop ? outlined : pieces;
     group.push(hexElement(cell, classes.join(' '), PIECE_POINTS));
 
-    if (key === lastKey && !selection && !hints?.has(key)) {
+    if (key === lastKey && !selection) {
+      // The dot that marks the last move sits under the label, if the piece has one.
+      const labelled = labels?.has(key) ?? false;
       const marker = document.createElementNS(SVG_NS, 'circle');
       const { x, y } = hexToPixel(cell, HEX_SIZE);
       marker.setAttribute('cx', x.toFixed(2));
-      marker.setAttribute('cy', y.toFixed(2));
-      marker.setAttribute('r', '5');
+      marker.setAttribute('cy', (y + (labelled ? 14 : 0)).toFixed(2));
+      marker.setAttribute('r', labelled ? '3' : '5');
       marker.setAttribute('class', 'marker');
       outlined.push(marker);
     }
   }
 
-  // Each suggested cell carries one label; an empty one is also drawn as a grey
-  // cell bordered in the colour of the piece that would go there.
-  for (const [key, label] of hints ?? []) {
-    const cell = parseHexKey(key);
-    const occupied = state.board.has(key);
-    if (!occupied) outlined.push(hexElement(cell, `hint ${state.turn}`, HINT_POINTS));
-    const text = document.createElementNS(SVG_NS, 'text');
-    const { x, y } = hexToPixel(cell, HEX_SIZE);
-    text.setAttribute('x', x.toFixed(2));
-    text.setAttribute('y', y.toFixed(2));
-    text.setAttribute('class', occupied ? 'hint-label on-piece' : 'hint-label');
-    text.textContent = label;
-    outlined.push(text);
+  // An empty cell that a suggested move uses is drawn as a grey cell bordered in the
+  // colour of the piece that would go there.
+  for (const key of hints ?? []) {
+    if (!state.board.has(key)) outlined.push(hexElement(parseHexKey(key), `hint ${state.turn}`, HINT_POINTS));
   }
+  for (const [key, label] of labels ?? []) {
+    if (state.board.has(key)) outlined.push(labelElement(key, label));
+  }
+  for (const [key, label] of open) outlined.push(labelElement(key, label));
 
   // Outlined pieces are drawn last so their borders are not covered by neighbours.
   boardLayer.replaceChildren(...targets, ...pieces, ...outlined);
@@ -1193,6 +1215,10 @@ onClick('zoom-fit', fitBoard);
 
 showSpotsToggle.checked = showSpots;
 showSpotsToggle.addEventListener('change', () => setShowSpots(showSpotsToggle.checked));
+showLabelsToggle.addEventListener('change', () => {
+  showLabels = showLabelsToggle.checked;
+  render();
+});
 evaluationSwitch.addEventListener('change', () => setEvaluation(evaluationSwitch.checked));
 exploreEvaluationSwitch.addEventListener('change', () =>
   setExploreEvaluation(exploreEvaluationSwitch.checked),
