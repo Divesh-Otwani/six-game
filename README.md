@@ -33,6 +33,15 @@ Other commands:
 | `npm run match`     | Tests trained weights against the originals  |
 | `npm run compare`   | Tests two levels against each other          |
 
+## GitHub Pages
+
+The site is published at https://divesh-otwani.github.io/six-game/. The Pages workflow
+deploys the checked-in `dist/six.html` as `index.html` on every push to `main`; it can
+also be started manually from the Actions tab. After changing the game, run
+`npm run build` and commit the updated `dist/six.html` to publish those changes.
+In repository **Settings → Pages**, the build and deployment source must be
+**GitHub Actions**.
+
 ## Playing
 
 The home page offers:
