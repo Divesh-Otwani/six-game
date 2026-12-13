@@ -30,7 +30,7 @@ jobs:
           mkdir -p _site
           cp dist/six.html _site/six.html
           cp dist/six.html _site/index.html
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v4
         with:
           path: _site
 
