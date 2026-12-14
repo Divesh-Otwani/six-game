@@ -18,7 +18,7 @@ import { CELLS, DRAW, EngineBoard, LOSS, MAX_MOVES, NONE, WIN, adjacent, destina
 /** In the moving phase, how many different pieces to try picking up to make the same critical group. */
 const PICK_UPS = 2;
 /** The longest forced win looked for, in the winner's own moves. Placing is cheap; moving is not. */
-const MAX_LENGTH_PLACING = 21;
+const MAX_LENGTH_PLACING = 22;
 const MAX_LENGTH_MOVING = 3;
 /** In the moving phase, how many destinations the root analysis considers. */
 const ROOT_DESTINATIONS = 20;

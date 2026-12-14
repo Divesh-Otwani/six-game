@@ -58,7 +58,7 @@ test('the opening follows the placement rules', () => {
   // The restriction applies to that one move only: black may touch their own piece.
   assert.ok(keysOf(placementTargets(game)).includes('1,1'));
   assert.equal(game.turn, 'black');
-  assert.deepEqual(game.reserve, { red: 19, black: 20 });
+  assert.deepEqual(game.reserve, { red: 20, black: 21 });
 });
 
 test('a line of six wins along every axis, five do not', () => {
@@ -107,10 +107,10 @@ test('completing a shape while placing ends the game', () => {
   assert.throws(() => applyMove(game, place(6, 0)), IllegalMoveError);
 });
 
-test('the movement phase starts once all 42 pieces are placed', () => {
+test('the movement phase starts once all 44 pieces are placed', () => {
   const game = playOutPlacement();
-  assert.equal(game.moves.length, 42);
-  assert.equal(game.board.size, 42);
+  assert.equal(game.moves.length, 44);
+  assert.equal(game.board.size, 44);
   assert.deepEqual(game.reserve, { red: 0, black: 0 });
   assert.equal(game.result, null);
   assert.equal(phaseOf(game), 'movement');
@@ -119,7 +119,7 @@ test('the movement phase starts once all 42 pieces are placed', () => {
 
   const next = applyMove(game, firstLegalMove(game));
   assert.equal(next.turn, 'black');
-  assert.ok(next.board.size <= 42);
+  assert.ok(next.board.size <= 44);
 });
 
 // Two rows of five with one extra piece each: red on row 0, black on row 1.

@@ -313,7 +313,7 @@ body {
   margin-top: 2px;
 }
 
-/* A picture of the pieces still to be placed: 21 slots, emptied as pieces are used. */
+/* A picture of the pieces still to be placed: 22 slots, emptied as pieces are used. */
 .tray {
   flex: none;
   width: 94px;

@@ -13,7 +13,7 @@ export function position(red: Cell[], black: Cell[], turn: Player, reserve = 10)
   return { firstPlayer: 'red', board, reserve: { red: reserve, black: reserve }, turn, moves: [], result: null };
 }
 
-/** Plays all 42 placements, always choosing a move that does not win. */
+/** Plays all 44 placements, always choosing a move that does not win. */
 export function playOutPlacement(): GameState {
   let game = createGame('red');
   for (let targets = placementTargets(game); targets.length > 0; targets = placementTargets(game)) {

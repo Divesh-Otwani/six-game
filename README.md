@@ -483,7 +483,7 @@ core to itself: on a Mac with eight performance cores, use `--workers 8`.
 
 ## Rules as implemented
 
-1. Each player has 21 pieces. Players take turns placing one piece so that it touches a
+1. Each player has 22 pieces. Players take turns placing one piece so that it touches a
    piece already on the board.
 2. The second piece of the player who started may not touch their own first piece.
 3. A player wins by forming one of three shapes from six of their own pieces:

@@ -4,6 +4,7 @@
 // Cells live on a fixed 64x64 grid (index = column + row * 64). A "window" is one way a
 // winning shape can lie on the board: six cells forming a line, a triangle or a circle.
 
+import { PIECES_PER_PLAYER } from '../game.ts';
 import type { GameState, Move } from '../game.ts';
 import { parseHexKey } from '../hex.ts';
 import type { Hex } from '../hex.ts';
@@ -171,7 +172,7 @@ export class EngineBoard {
   /** An empty board at the start of a game, red to move. */
   static empty(): EngineBoard {
     const board = new EngineBoard();
-    board.reserve[0] = board.reserve[1] = 21;
+    board.reserve[0] = board.reserve[1] = PIECES_PER_PLAYER;
     return board;
   }
 
@@ -206,7 +207,7 @@ export class EngineBoard {
     this.fourCells.fill(0);
     this.forkCells.fill(0);
     this.count.fill(0);
-    this.reserve[0] = this.reserve[1] = 21;
+    this.reserve[0] = this.reserve[1] = PIECES_PER_PLAYER;
     this.stm = 0;
     this.hashLo = this.hashHi = 0;
     this.offsetQ = this.offsetR = SIZE / 2;

@@ -34,15 +34,15 @@ test("only legal spots are labelled for the first player's second piece", () => 
 });
 
 test('a moved piece keeps its number, and removed pieces drop out', () => {
-  // A zigzag of 42 pieces with no winning shape, then red moves an end piece.
+  // A zigzag of 44 pieces with no winning shape, then red moves an end piece.
   const moves: Move[] = [];
-  for (let i = 0; i < 42; i++) moves.push(place(i - Math.floor(i / 2), Math.floor(i / 2) - 2 * Math.floor(i / 4)));
+  for (let i = 0; i < 44; i++) moves.push(place(i - Math.floor(i / 2), Math.floor(i / 2) - 2 * Math.floor(i / 4)));
   let state = play(moves);
   assert.equal(state.result, null);
   assert.equal(phaseOf(state), 'movement');
   const before = cellLabels(state);
   const from = moves[0].to;
-  const to = moves[41].to;
+  const to = moves[43].to;
   const target = { q: to.q + 1, r: to.r };
   assert.equal(before.get(`${from.q},${from.r}`), 'R1');
   assert.equal(moveLabel({ type: 'move', from, to: target }, before), `R1-${before.get(`${target.q},${target.r}`)}`);
@@ -50,6 +50,6 @@ test('a moved piece keeps its number, and removed pieces drop out', () => {
   const after = cellLabels(state);
   assert.equal(after.get(`${target.q},${target.r}`), 'R1');
   assert.notEqual(after.get(`${from.q},${from.r}`)?.[0], 'R');
-  assert.equal(after.get(`${to.q},${to.r}`), 'B21');
+  assert.equal(after.get(`${to.q},${to.r}`), 'B22');
   assert.equal(new Set(after.values()).size, after.size);
 });

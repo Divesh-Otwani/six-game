@@ -166,15 +166,15 @@ function setShowSpots(show: boolean): void {
   render();
 }
 
-/** The 21 slots of each player's tray of pieces still to place, in three staggered rows. */
+/** The 22 slots of each player's tray of pieces still to place, in three staggered rows. */
 const TRAYS: Record<Player, SVGPolygonElement[]> = { red: [], black: [] };
 for (const player of PLAYERS) {
   const tray = byId<SVGSVGElement>(`${player}-tray`);
   for (let i = 0; i < PIECES_PER_PLAYER; i++) {
-    const row = Math.floor(i / 7);
+    const row = Math.floor(i / 8);
     const slot = document.createElementNS(SVG_NS, 'polygon');
     slot.setAttribute('points', hexPolygonPoints(4.8));
-    slot.setAttribute('transform', `translate(${5.2 + (i % 7) * 10.4 + (row % 2) * 5.2} ${6 + row * 9})`);
+    slot.setAttribute('transform', `translate(${5.2 + (i % 8) * 10.4 + (row % 2) * 5.2} ${6 + row * 9})`);
     TRAYS[player].push(slot);
     tray.append(slot);
   }

@@ -126,7 +126,7 @@ test('every forced win found in random games holds against every reply', () => {
   for (let seed = 1; seed <= 3; seed++) {
     const rand = random(seed);
     const board = EngineBoard.empty();
-    for (let ply = 0; ply < 42 + 30; ply++) {
+    for (let ply = 0; ply < 44 + 30; ply++) {
       const win = new ForcingSearch().find(board, board.stm, Infinity);
       // Longer wins take too long to check this way.
       if (win && win.length <= (board.placing ? 3 : 2)) {

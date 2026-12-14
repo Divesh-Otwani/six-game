@@ -17,7 +17,7 @@ test('a saved game loads back to the same position', () => {
 
   const loaded = parseSave(serializeGame(game));
   assert.deepEqual(snapshot(loaded.state), snapshot(game));
-  assert.equal(loaded.state.moves.length, 44);
+  assert.equal(loaded.state.moves.length, 46);
   assert.equal(loaded.computer, null);
 });
 

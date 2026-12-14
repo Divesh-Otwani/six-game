@@ -8,7 +8,7 @@ export type Phase = 'placement' | 'movement';
 export type WinShape = 'line' | 'triangle' | 'circle';
 export type Board = ReadonlyMap<string, Player>;
 
-export const PIECES_PER_PLAYER = 21;
+export const PIECES_PER_PLAYER = 22;
 /** A player left with fewer pieces than this can no longer build a shape. */
 export const MIN_PIECES = 6;
 
